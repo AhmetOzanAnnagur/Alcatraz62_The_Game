@@ -1,0 +1,22 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Run game (x64 Debug)",
+            "isDefault": true,
+            "type": "cppvsdbg",
+            "request": "launch",
+            "preLaunchTask": "Build game (x64 Debug)",
+            "program": "${workspaceFolder}\\gear-master\\x64\\Debug\\game.exe",
+            "args": [],
+            "cwd": "${workspaceFolder}\\gear-master\\game",
+            "environment": [
+                {
+                    "name": "PATH",
+                    "value": "${workspaceFolder}\\gear-master\\game\\gfc\\sdl\\_x64;${env:PATH}"
+                }
+            ],
+            "console": "internalConsole"
+        }
+    ]
+}
