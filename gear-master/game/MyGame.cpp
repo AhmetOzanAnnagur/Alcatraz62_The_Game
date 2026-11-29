@@ -4,31 +4,115 @@
 #pragma warning (disable: 4244)
 
 #define SPEED_PLAYER	100
+#define SPEED_GUARD		80		// slower than the player, so the player can get away
 
-#define SPEED_GUARD_0	120
-#define SPEED_GUARD_1	80
-#define SPEED_GUARD_2	80
+#define TILE_SIZE			64
+#define CHARACTER_RADIUS	20	// half the size of a character's collision box; smaller than half a tile, so characters fit through corridors
+#define GUARD_STOP_DISTANCE	32	// a guard this close to the player stops instead of jittering on top of them
+#define DETECTION_RADIUS	300	// guards notice the player within this distance (about 4.5 tiles)
+#define WAYPOINT_REACHED	4	// a guard this close to a waypoint moves on to the next one
 
-char* CMyGame::m_tileLayout[12] =
+/////////////////////////////////////////////////////
+// Levels
+//
+// Map legend - one character per 64 x 64 tile:
+//   #  wall               .  floor             |  cell bars          b  bed
+//   S  vent in the cell wall (the player scrapes it open in level 1)
+//   v  ventilation duct   o  vent grille above a guard corridor   s  safe, dark part of the duct
+//   _  guard corridor (below the ducts; the player cannot go there)  H  ladder up to the roof (exit)
+//   r  roof               =  roof edge         c  chimney            L  searchlight
+//   h  roof hatch         D  drainpipe down to the yard (exit)
+//   ,  grass              z  sand              ~  water              f  fence
+//   R  rock               E  raft (escape!)
+
+#define LEVEL_COUNT		4
+#define PLAYER_WALKABLE	".bvosHrhD,zE"		// tiles the player can stand on
+#define GUARD_WALKABLE	"._or,z"			// tiles the guards can stand on
+
+LEVEL levels[LEVEL_COUNT] =
 {
-	"XXXXXXXXXXXXXXXXXXXX",
-	"X                  X",
-	"X XXXX       XXXXX X",
-	"X XXXX       XXXXX X",
-	"X XXXX   XX  XXX   X",
-	"  XXXX   XX  XXXXXXX",
-	"X XXXX   XX  XXXXXXX",
-	"X XXXX       XXXXXXX",
-	"X XXXX XX XX XXXXX X",
-	"X XXXX XX XX   XXX X",
-	"X                  X",
-	"XXXXXXXXXXXXXXXXXXXX",
+	{ "Level 1 - The Cell Block",
+	  { "######S#############",
+		"#b..#b..#b..#b..#..#",
+		"#b..#b..#b..#b..#..#",
+		"#...#...#...#...#..#",
+		"#|||#|||#|||#|||#..#",
+		"#..................#",
+		"#..................#",
+		"#|||#|||#|||#|||#..#",
+		"#...#...#...#...#..#",
+		"#..b#..b#..b#..b#..#",
+		"#..b#..b#..b#..b#..#",
+		"####################" }, 7, 2 },
+
+	{ "Level 2 - The Utility Corridors",
+	  { "####################",
+		"#####_####_####_##H#",
+		"#####ovvvvovvvvovvv#",
+		"#####_#ss#_#ss#_##v#",
+		"#####_#ss#_#ss#_##v#",
+		"#####_##v#_##v#_##v#",
+		"#vvvvovvvvovvvvovvv#",
+		"#v###_####_####_####",
+		"#v###_####_####_####",
+		"#ss##_####_####_####",
+		"#ss##____________###",
+		"####################" }, 1, 10 },
+
+	{ "Level 3 - The Rooftop",
+	  { "====================",
+		"=rrrrrrrrrrrrrrrrrr=",
+		"=rrrrrrLrrrrrrrrrrr=",
+		"=rrccrrrrrrrrccrrrr=",
+		"=rrccrrrrrrrrccrrrr=",
+		"=rrrrrrrrrrrrrrrrrD=",
+		"=rrrrrrrccrrrrrrrrr=",
+		"=rrrrrrrccrrrrLrrrr=",
+		"=rrrrrrrrrrrrrrrrrr=",
+		"=rcrrrrrrrrrrrrrccr=",
+		"=rhrrrrrrrrrrrrrrrr=",
+		"====================" }, 2, 10 },
+
+	{ "Level 4 - The Yard and the Shore",
+	  { "####################",
+		"f,,,,,,,,,,,,,,,,,,f",
+		"f,,,,,,,,,,,,,,,,,,f",
+		"f,,,,,,,,,,,,,,,,,,f",
+		"ffffffff,,ffffffffff",
+		"zzzzzRzzzzzzzzzRzzzz",
+		"zzzzzzzzzzzzzzzzzzzz",
+		"zzzRzzzzzzzzzzzzzzzz",
+		"~~~zzzzzzzzzzzzzz~~~",
+		"~~~~~zzzzzEzzzz~~~~~",
+		"~~~~~~~~~~~~~~~~~~~~",
+		"~~~~~~~~~~~~~~~~~~~~" }, 17, 1 },
 };
+
+// The image drawn for each map symbol (the files are in the images folder)
+struct TILE_IMAGE { char symbol; char* file; };
+TILE_IMAGE tileImages[] =
+{
+	{ '#', "tile_wall.png" },	{ '.', "tile_floor.png" },		{ '|', "tile_bars.png" },		{ 'b', "tile_bed.png" },
+	{ 'S', "tile_scrapevent.png" },	{ 'v', "tile_vent.png" },	{ 'o', "tile_grille.png" },		{ 's', "tile_safe.png" },
+	{ '_', "tile_corridor.png" },	{ 'H', "tile_ladder.png" },	{ 'r', "tile_roof.png" },		{ '=', "tile_parapet.png" },
+	{ 'c', "tile_chimney.png" },	{ 'L', "tile_searchlight.png" },	{ 'h', "tile_hatch.png" },	{ 'D', "tile_drainpipe.png" },
+	{ ',', "tile_grass.png" },	{ 'z', "tile_sand.png" },		{ '~', "tile_water.png" },		{ 'f', "tile_fence.png" },
+	{ 'R', "tile_rock.png" },	{ 'E', "tile_raft.png" },
+};
+
+char* TileImage(char symbol)
+{
+	for (TILE_IMAGE& tile : tileImages)
+		if (tile.symbol == symbol)
+			return tile.file;
+	return "tile_wall.png";		// unknown symbol
+}
 
 CMyGame::CMyGame(void) :
 	m_player(0, 0, "boy.png", 0)
 {
 	m_pKiller = NULL;
+	m_pLevel = NULL;
 }
 
 CMyGame::~CMyGame(void)
@@ -70,99 +154,257 @@ bool Intersection(CVector a, CVector b, CVector c, CVector d)
 
 
 /////////////////////////////////////////////////////
+// Map helpers
+
+// The map is written top row first, but GFC's y axis points up, so row 0 of the map is y = 11
+char CMyGame::TileAt(int x, int y)
+{
+	if (!m_pLevel || x < 0 || x >= 20 || y < 0 || y >= 12)
+		return '#';
+	return m_pLevel->map[11 - y][x];
+}
+
+
+/////////////////////////////////////////////////////
+// Movement helpers
+
+// Tests the four corners of the character's collision box against the map.
+// walkable lists the tile symbols this character may stand on (PLAYER_WALKABLE or GUARD_WALKABLE).
+bool CMyGame::IsBlocked(CVector pos, char* walkable)
+{
+	for (int dx : { -CHARACTER_RADIUS, CHARACTER_RADIUS })
+		for (int dy : { -CHARACTER_RADIUS, CHARACTER_RADIUS })
+		{
+			int x = (int)floorf((pos.m_x + dx) / TILE_SIZE);
+			int y = (int)floorf((pos.m_y + dy) / TILE_SIZE);
+			if (!strchr(walkable, TileAt(x, y)))
+				return true;
+		}
+	return false;
+}
+
+// Lets the sprite move by its velocity, then undoes any part of the move that ends on a blocked tile.
+// X and Y are checked separately, so a character moving diagonally into a wall slides along it.
+void CMyGame::MoveWithCollision(CSprite* pSprite, char* walkable)
+{
+	CVector oldPos = pSprite->GetPosition();
+	pSprite->Update(GetTime());
+	CVector newPos = pSprite->GetPosition();
+
+	if (IsBlocked(CVector(newPos.m_x, oldPos.m_y), walkable))
+		newPos.m_x = oldPos.m_x;
+	if (IsBlocked(newPos, walkable))
+		newPos.m_y = oldPos.m_y;
+
+	pSprite->SetPosition(newPos);
+}
+
+// Chooses walkL/R/U/D from the direction of movement ("idle" when standing still).
+// When moving diagonally, the horizontal animation is used.
+void CMyGame::UpdateWalkAnimation(CSprite* pSprite)
+{
+	CVector v = pSprite->GetVelocity();
+	char* anim = "idle";
+	if (v.Length() > 0)
+	{
+		if (fabs(v.m_x) >= fabs(v.m_y))
+			anim = v.m_x > 0 ? "walkR" : "walkL";
+		else
+			anim = v.m_y > 0 ? "walkU" : "walkD";
+	}
+
+	// only switch when the animation changes, otherwise it would restart from the first frame every frame
+	if (!pSprite->IsAnimationPlaying(anim))
+		pSprite->SetAnimation(anim);
+}
+
+
+/////////////////////////////////////////////////////
+// Pathfinding
+
+// A* algorithm: the Dijkstra algorithm from the lectures, but the open node chosen next is the one
+// with the lowest estimated total length: cost so far + straight-line distance to the goal (heuristic).
+// Fills path with node indices from nStart to nGoal. Returns false if there is no path.
+bool PathFind(vector<NODE>& graph, int nStart, int nGoal, vector<int>& path)
+{
+	CVector goalPos = graph[nGoal].pos;
+	auto estimate = [&](int i) { return graph[i].costSoFar + Distance(graph[i].pos, goalPos); };
+
+	// mark all nodes in the graph as unvisited, then open the start node
+	for (NODE& node : graph)
+		node.open = node.closed = false;
+	list<int> open;
+	graph[nStart].open = true;
+	graph[nStart].costSoFar = 0;
+	graph[nStart].nConnection = -1;
+	open.push_back(nStart);
+
+	while (!open.empty())
+	{
+		// select the current node: the open node with the lowest estimated total length
+		list<int>::iterator iCurrent = min_element(open.begin(), open.end(), [&](int i, int j) { return estimate(i) < estimate(j); });
+		int curNode = *iCurrent;
+		if (curNode == nGoal)
+			break;
+
+		for (CONNECTION& connection : graph[curNode].conlist)
+		{
+			NODE& endNode = graph[connection.nEnd];
+			float newCostSoFar = graph[curNode].costSoFar + connection.cost;
+
+			// Closed nodes are skipped: because the heuristic is a straight-line distance, a closed node
+			// already has its best cost (so no node ever needs re-opening on this graph)
+			if (endNode.closed)
+				continue;
+			// for open nodes, ignore if the current route is not better than the old one
+			if (endNode.open && endNode.costSoFar <= newCostSoFar)
+				continue;
+
+			// a better route found
+			endNode.costSoFar = newCostSoFar;
+			endNode.nConnection = curNode;
+			if (!endNode.open)
+			{
+				endNode.open = true;
+				open.push_back(connection.nEnd);
+			}
+		}
+
+		// close the current node
+		graph[curNode].closed = true;
+		open.erase(iCurrent);
+	}
+
+	if (open.empty())
+		return false;	// path not found
+
+	// collect the path, from the goal back to the start, then reverse it
+	for (int i = nGoal; i >= 0; i = graph[i].nConnection)
+		path.push_back(i);
+	reverse(path.begin(), path.end());
+	return true;
+}
+
+// One node per tile a guard can walk on, connected to its walkable neighbours (left, right, up, down and diagonal).
+// A diagonal connection is only added if both tiles beside it are walkable, so guards never cut a wall corner.
+// Called at the start of every level, because each level has its own map.
+void CMyGame::CreateGraph()
+{
+	auto isFloor = [this](int x, int y) { return strchr(GUARD_WALKABLE, TileAt(x, y)) != NULL; };
+
+	// nodes
+	m_graph.clear();
+	for (int y = 0; y < 12; y++)
+		for (int x = 0; x < 20; x++)
+			if (isFloor(x, y))
+			{
+				m_nodeAt[y][x] = (int)m_graph.size();
+				m_graph.push_back(NODE{ CVector(x * TILE_SIZE + TILE_SIZE / 2, y * TILE_SIZE + TILE_SIZE / 2) });
+			}
+			else
+				m_nodeAt[y][x] = -1;
+
+	// connections
+	for (int y = 0; y < 12; y++)
+		for (int x = 0; x < 20; x++)
+		{
+			if (!isFloor(x, y))
+				continue;
+			NODE& node = m_graph[m_nodeAt[y][x]];
+			for (int dy = -1; dy <= 1; dy++)
+				for (int dx = -1; dx <= 1; dx++)
+				{
+					if (dx == 0 && dy == 0) continue;
+					if (!isFloor(x + dx, y + dy)) continue;
+					if (dx != 0 && dy != 0 && !(isFloor(x + dx, y) && isFloor(x, y + dy))) continue;	// diagonal past a wall corner
+
+					int nEnd = m_nodeAt[y + dy][x + dx];
+					node.conlist.push_back(CONNECTION{ nEnd, Distance(node.pos, m_graph[nEnd].pos) });
+				}
+		}
+}
+
+int CMyGame::NodeAt(CVector pos)
+{
+	int x = (int)floorf(pos.m_x / TILE_SIZE);
+	int y = (int)floorf(pos.m_y / TILE_SIZE);
+	if (x < 0 || x >= 20 || y < 0 || y >= 12)
+		return -1;
+	return m_nodeAt[y][x];
+}
+
+void CMyGame::PlanPath(CGuard* pGuard, int goalNode)
+{
+	pGuard->goalNode = goalNode;
+	pGuard->waypoints.clear();
+
+	int startNode = NodeAt(pGuard->GetPosition());
+	vector<int> path;
+	if (startNode < 0 || !PathFind(m_graph, startNode, goalNode, path))
+		return;
+
+	// the first node is the tile the guard is already standing on, so it is skipped
+	for (unsigned i = 1; i < path.size(); i++)
+		pGuard->waypoints.push_back(m_graph[path[i]].pos);
+}
+
+void CMyGame::FollowPath(CGuard* pGuard, CVector target)
+{
+	// drop the waypoints the guard has reached
+	while (!pGuard->waypoints.empty() && Distance(pGuard->GetPosition(), pGuard->waypoints.front()) < WAYPOINT_REACHED)
+		pGuard->waypoints.pop_front();
+
+	CVector next = pGuard->waypoints.empty() ? target : pGuard->waypoints.front();
+	pGuard->SetVelocity(Normalise(next - pGuard->GetPosition()) * SPEED_GUARD);
+}
+
+
+/////////////////////////////////////////////////////
 // Per-Frame Callback Funtions (must be implemented!)
 
 void CMyGame::OnUpdate()
 {
 	if (!IsGameMode()) return;
 
-	Uint32 t = GetTime();
+	// Player control: WASD keys are added together, so two keys give diagonal movement
+	CVector dir(0, 0);
+	if (IsKeyDown(SDLK_a)) dir.m_x -= 1;
+	if (IsKeyDown(SDLK_d)) dir.m_x += 1;
+	if (IsKeyDown(SDLK_w)) dir.m_y += 1;
+	if (IsKeyDown(SDLK_s)) dir.m_y -= 1;
 
-	// Player Control:a
-	// The Player movement is contrained to the tile system.
-	// Whilst moving, the player always heads towards the destination point at the centre of one of the neighbouring tiles - stored as m_dest.
-	// Player control only activates when player either motionless or passed across the destination point (dest)
-	if (m_player.GetSpeed() < 0.1 || m_player.GetSpeed() > 0.1 && Dot(m_dest - m_player.GetPosition(), m_player.GetVelocity()) < 0)
+	m_player.SetVelocity(Normalise(dir) * SPEED_PLAYER);	// normalised, so diagonal movement is not faster
+	UpdateWalkAnimation(&m_player);
+	MoveWithCollision(&m_player, PLAYER_WALKABLE);
+
+	// Level exits: the ladder (to the roof) and the drainpipe (to the yard) lead to the next level; the raft wins the game.
+	// (Level 1 is left through the scraped vent - that comes with the scraping mechanic.)
+	char tile = TileAt((int)floorf(m_player.GetPosition().m_x / TILE_SIZE), (int)floorf(m_player.GetPosition().m_y / TILE_SIZE));
+	if (tile == 'H' || tile == 'D')
+		NewLevel();
+	else if (tile == 'E')
 	{
-		CVector newDir(0, 0);		// new direction - according to the keyboard input
-		char *newAnim = "idle";		// new animation - according to the keyboard input
-		
-		if (IsKeyDown(SDLK_a))
+		GameOver();
+		return;
+	}
+
+	// Guards: chase the player within the detection radius, using A* to find a way around walls
+	for (CGuard* pGuard : m_guards)
+	{
+		float distance = Distance(m_player.GetPosition(), pGuard->GetPosition());
+		if (distance < DETECTION_RADIUS && distance > GUARD_STOP_DISTANCE)
 		{
-			newDir = CVector(-1, 0);
-			newAnim = "walkL";
+			// plan a new path only when the player has moved to another tile
+			int playerNode = NodeAt(m_player.GetPosition());
+			if (playerNode >= 0 && playerNode != pGuard->goalNode)
+				PlanPath(pGuard, playerNode);
+			FollowPath(pGuard, m_player.GetPosition());
 		}
-		else if (IsKeyDown(SDLK_d))
-		{
-			newDir = CVector(1, 0);
-			newAnim = "walkR";
-		}
-		else if (IsKeyDown(SDLK_w))
-		{
-			newDir = CVector(0, 1);
-			newAnim = "walkU";
-		}
-		else if (IsKeyDown(SDLK_s))
-		{
-			newDir = CVector(0, -1);
-			newAnim = "walkD";
-		}
-
-		// Collision test of the new heading point
-		CVector newDest = m_dest + 64 * newDir;
-		for (CSprite* pTile : m_tiles)
-			if (pTile->HitTest(newDest))
-				newDest = m_dest;	// no change of destination in case of a collision with a tile
-		m_dest = newDest;
-
-		// Set new velocity and new animation only if new direction different than current direction (dot product test)
-		if (Dot(m_player.GetVelocity(), newDir) < 0.1)
-		{
-			m_player.SetVelocity(100 * newDir);
-			m_player.SetAnimation(newAnim);
-		}
-
-		// a little bit of trickery to ensure the player is always alogned to the tiles
-		m_player.SetPosition(64 * floorf(m_player.GetPosition().m_x / 64) + 32, 64 * floorf(m_player.GetPosition().m_y / 64) + 32);
+		else
+			pGuard->SetSpeed(0);	// player out of range (or already reached): stop, but keep the direction the guard is facing
+		UpdateWalkAnimation(pGuard);
+		MoveWithCollision(pGuard, GUARD_WALKABLE);
 	}
-	m_player.Update(t);
-
-	// Guards control
-	if (m_guards[0]->GetPosition().m_x < 64 * 1 + 32)
-	{
-		m_guards[0]->SetAnimation("walkR");
-		m_guards[0]->SetVelocity(CVector(SPEED_GUARD_0, 0));
-	}
-	if (m_guards[0]->GetPosition().m_x > 64 * 18 + 32)
-	{
-		m_guards[0]->SetAnimation("walkL");
-		m_guards[0]->SetVelocity(CVector(-SPEED_GUARD_0, 0));
-	}
-
-	if (m_guards[1]->GetPosition().m_y > 64 * 9 + 32)
-	{
-		m_guards[1]->SetAnimation("walkD");
-		m_guards[1]->SetVelocity(CVector(0, -SPEED_GUARD_1));
-	}
-	if (m_guards[1]->GetPosition().m_y < 64 * 2 + 32)
-	{
-		m_guards[1]->SetAnimation("walkU");
-		m_guards[1]->SetVelocity(CVector(0, SPEED_GUARD_1));
-	}
-
-	if (m_guards[2]->GetPosition().m_x < 64 * 1 + 32)
-	{
-		m_guards[2]->SetAnimation("walkR");
-		m_guards[2]->SetVelocity(CVector(SPEED_GUARD_2, 0));
-	}
-	if (m_guards[2]->GetPosition().m_x > 64 * 18 + 32)
-	{
-		m_guards[2]->SetAnimation("walkL");
-		m_guards[2]->SetVelocity(CVector(-SPEED_GUARD_2, 0));
-	}
-
-	for (CSprite* pGuard : m_guards)
-		pGuard->Update(GetTime());
 
 	// LINE OF SIGHT TEST
 	for (CSprite* pGuard : m_guards)
@@ -211,10 +453,6 @@ void CMyGame::OnUpdate()
 			return;
 		}
 	}
-
-	// WINNING TEST
-	if (m_player.GetLeft() < 0)
-		GameOver();
 }
 
 void CMyGame::OnDraw(CGraphics* g)
@@ -224,13 +462,16 @@ void CMyGame::OnDraw(CGraphics* g)
 	for (CSprite* pGuard : m_guards)
 		pGuard->Draw(g);
 
+	if (m_pLevel)
+		*g << font(20) << color(CColor::White()) << top << left << m_pLevel->name << endl;
+
 	if (m_pKiller)
 	{
 		g->DrawLine(m_pKiller->GetPosition(), m_player.GetPosition(), 4, CColor::Red());
 		*g << font(48) << color(CColor::Red()) << vcenter << center << "WASTED!" << endl;
 	}
 	else if (IsGameOver())
-		*g << font(48) << color(CColor::DarkBlue()) << vcenter << center << "MISSION ACCOMPLISHED" << endl;
+		*g << font(48) << color(CColor::DarkBlue()) << vcenter << center << "YOU ESCAPED FROM ALCATRAZ" << endl;
 }
 
 /////////////////////////////////////////////////////
@@ -239,44 +480,14 @@ void CMyGame::OnDraw(CGraphics* g)
 // one time initialisation
 void CMyGame::OnInitialize()
 {
-	// Create Tiles
-	for (int y = 0; y < 12; y++)
-		for (int x = 0; x < 20; x++)
-		{
-			if (m_tileLayout[y][x] == ' ')
-				continue;
-
-			int nTile = 5;
-			if (y > 0 && m_tileLayout[y - 1][x] == ' ') nTile -= 3;
-			if (y < 11 && m_tileLayout[y + 1][x] == ' ') nTile += 3;
-			if (x > 0 && m_tileLayout[y][x - 1] == ' ') nTile--;
-			if (x < 20 && m_tileLayout[y][x + 1] == ' ') nTile++;
-			if (nTile == 5 && x > 0 && y > 0 && m_tileLayout[y - 1][x - 1] == ' ') nTile = 14;
-			if (nTile == 5 && x < 20 && y > 0 && m_tileLayout[y - 1][x + 1] == ' ') nTile = 13;
-			if (nTile == 5 && x > 0 && y < 11 && m_tileLayout[y + 1][x - 1] == ' ') nTile = 11;
-			if (nTile == 5 && x < 20 && y < 11 && m_tileLayout[y + 1][x + 1] == ' ') nTile = 10;
-			
-			nTile--;
-			m_tiles.push_back(new CSprite(x * 64.f + 32.f, y * 64.f + 32.f, new CGraphics("tiles.png", 3, 5, nTile % 3, nTile / 3), 0));
-		}
-
-	// Prepare the Player for the first use
+	// Prepare the Player for the first use (the map tiles are created in OnStartLevel)
 	m_player.LoadAnimation("player.png", "walkR", CSprite::Sheet(13, 21).Row(9).From(0).To(8));
 	m_player.LoadAnimation("player.png", "walkD", CSprite::Sheet(13, 21).Row(10).From(0).To(8));
 	m_player.LoadAnimation("player.png", "walkL", CSprite::Sheet(13, 21).Row(11).From(0).To(8));
 	m_player.LoadAnimation("player.png", "walkU", CSprite::Sheet(13, 21).Row(12).From(0).To(8));
 	m_player.LoadAnimation("player.png", "idle",  CSprite::Sheet(13, 21).Row(13).From(0).To(0));  //  CSprite::Sheet(13, 21).Tile(0, 13));
 
-	// Prepare the enemies for the first use
-	for (int i = 0; i < 3; i++)
-	{
-		CSprite *pGuard = new CSprite(0, 0, "guard.png", 0);
-		pGuard->LoadAnimation("guard.png", "walkR", CSprite::Sheet(13, 21).Row(9).From(0).To(8));
-		pGuard->LoadAnimation("guard.png", "walkD", CSprite::Sheet(13, 21).Row(10).From(0).To(8));
-		pGuard->LoadAnimation("guard.png", "walkL", CSprite::Sheet(13, 21).Row(11).From(0).To(8));
-		pGuard->LoadAnimation("guard.png", "walkU", CSprite::Sheet(13, 21).Row(12).From(0).To(8));
-		m_guards.push_back(pGuard);
-	}
+	// The guards are added back level by level, together with their patrol routes, in the guard AI step
 }
 
 // called when a new game is requested (e.g. when F2 pressed)
@@ -290,31 +501,31 @@ void CMyGame::OnDisplayMenu()
 // as a second phase after a menu or a welcome screen
 void CMyGame::OnStartGame()
 {
-	// Reinitialise the player
-	m_player.SetPosition(64 * 18 + 32, 64 + 32);
-	m_player.SetVelocity(0, 0);
-	m_player.SetAnimation("idle");
-	m_dest = m_player.GetPosition();
-
-	// Reinitialise the guards
-	m_guards[0]->SetPosition(64 * 17 + 32, 64 * 1 + 32);
-	m_guards[0]->SetAnimation("walkL");
-	m_guards[0]->SetVelocity(CVector(-SPEED_GUARD_0, 0));
-
-	m_guards[1]->SetPosition(64 * 6 + 32, 64 * 2 + 32);
-	m_guards[1]->SetAnimation("walkU");
-	m_guards[1]->SetVelocity(CVector(0, SPEED_GUARD_1));
-
-	m_guards[2]->SetPosition(64 * 1 + 32, 64 * 10 + 32);
-	m_guards[2]->SetAnimation("walkR");
-	m_guards[2]->SetVelocity(CVector(SPEED_GUARD_2, 0));
-
+	// GFC calls OnStartLevel(1) right after this, which sets up the map and places the player
 	m_pKiller = NULL;
 }
 
 // called when a new level started - first call for nLevel = 1
+// Ctrl+Shift+1...4 jumps to a level (built into GFC) - handy for testing
 void CMyGame::OnStartLevel(Sint16 nLevel)
 {
+	if (nLevel < 1 || nLevel > LEVEL_COUNT)
+		return;		// level 0 is the menu
+	m_pLevel = &levels[nLevel - 1];
+
+	// one sprite per tile, at the tile's centre
+	m_tiles.delete_all();
+	for (int y = 0; y < 12; y++)
+		for (int x = 0; x < 20; x++)
+			m_tiles.push_back(new CSprite(x * TILE_SIZE + TILE_SIZE / 2, y * TILE_SIZE + TILE_SIZE / 2, TileImage(TileAt(x, y)), 0));
+
+	// navigation graph for this map (used by the guards)
+	CreateGraph();
+
+	// the player starts on the level's start tile (startY is counted from the top, like the map)
+	m_player.SetPosition(m_pLevel->startX * TILE_SIZE + TILE_SIZE / 2, (11 - m_pLevel->startY) * TILE_SIZE + TILE_SIZE / 2);
+	m_player.SetVelocity(0, 0);
+	m_player.SetAnimation("idle");
 }
 
 // called when the game is over
