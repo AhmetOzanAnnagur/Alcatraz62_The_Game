@@ -31,7 +31,7 @@ int main(int argc, char* argv[])
 	CentreWindow();
 	//app.OpenFullScreen(1280, 768, 24);
 	//app.OpenConsole();
-	app.SetClearColor(CColor::White());
+	app.SetClearColor(CColor::Black());		// around maps smaller than the window
 	app.Run(&game);
 	return(0);
 }

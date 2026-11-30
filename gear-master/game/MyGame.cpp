@@ -3,8 +3,12 @@
 
 #pragma warning (disable: 4244)
 
-#define SPEED_PLAYER	100
+#define SPEED_PLAYER	100		// walking
+#define SPEED_RUN		170		// running (Shift)
+#define SPEED_CRAWL		60		// crawling through the ventilation ducts
 #define SPEED_GUARD		80		// slower than the player, so the player can get away
+
+#define CRAWL_TILES		"vosH"	// inside the ducts the player crawls
 
 #define TILE_SIZE			64
 #define CHARACTER_RADIUS	20	// half the size of a character's collision box; smaller than half a tile, so characters fit through corridors
@@ -32,19 +36,17 @@
 LEVEL levels[LEVEL_COUNT] =
 {
 	{ "Level 1 - The Cell Block",
-	  { "######S#############",
-		"#b..#b..#b..#b..#..#",
-		"#b..#b..#b..#b..#..#",
-		"#...#...#...#...#..#",
-		"#|||#|||#|||#|||#..#",
-		"#..................#",
-		"#..................#",
-		"#|||#|||#|||#|||#..#",
-		"#...#...#...#...#..#",
-		"#..b#..b#..b#..b#..#",
-		"#..b#..b#..b#..b#..#",
-		"####################" }, 7, 2 },
-
+	  { "#####S#######",
+		"#b.#b.#b.#b.#",
+		"#..#..#..#..#",
+		"#||#||#||#||#",
+		"#...........#",
+		"#...........#",
+		"#||#||#||#||#",
+		"#..#..#..#..#",
+		"#.b#.b#.b#.b#",
+		"#############" }, 5, 2 },
+ 
 	{ "Level 2 - The Utility Corridors",
 	  { "####################",
 		"#####_####_####_##H#",
@@ -60,18 +62,18 @@ LEVEL levels[LEVEL_COUNT] =
 		"####################" }, 1, 10 },
 
 	{ "Level 3 - The Rooftop",
-	  { "====================",
-		"=rrrrrrrrrrrrrrrrrr=",
-		"=rrrrrrLrrrrrrrrrrr=",
-		"=rrccrrrrrrrrccrrrr=",
-		"=rrccrrrrrrrrccrrrr=",
-		"=rrrrrrrrrrrrrrrrrD=",
-		"=rrrrrrrccrrrrrrrrr=",
-		"=rrrrrrrccrrrrLrrrr=",
-		"=rrrrrrrrrrrrrrrrrr=",
-		"=rcrrrrrrrrrrrrrccr=",
-		"=rhrrrrrrrrrrrrrrrr=",
-		"====================" }, 2, 10 },
+	  { "========================================",
+		"=rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr=",
+		"=rrrrrrLrrrrrrrrrrrrrrrrrLrrrrrrrrrrrrr=",
+		"=rrccrrrrrrrrccrrrrrrrcrrrrrrrrrccrrrrr=",
+		"=rrccrrrrrrrrccrrrrrrrcrrrrrrrrrccrrrrr=",
+		"=rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrD=",
+		"=rrrrrrrccrrrrrrrrrccrrrrrrrrcrrrrrrrrr=",
+		"=rrrrrrrccrrrrLrrrrccrrrrrrrrcrrrrLrrrr=",
+		"=rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr=",
+		"=rcrrrrrrrrrrrrrccrrrrrrrrcrrrrrrrrccrr=",
+		"=rhrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr=",
+		"========================================" }, 2, 10 },
 
 	{ "Level 4 - The Yard and the Shore",
 	  { "####################",
@@ -108,11 +110,37 @@ char* TileImage(char symbol)
 	return "tile_wall.png";		// unknown symbol
 }
 
+
+/////////////////////////////////////////////////////
+// Characters
+
+// Loads a character sheet made for this game: 4 frames x 16 rows, 64 x 64 pixels each.
+// Rows from the top: idle, walk, run and crawl, each facing down (D), left (L), right (R) and up (U).
+// Animation names are the mode plus the direction, for example "walkL" or "crawlU".
+void LoadCharacter(CSprite* pSprite, char* file)
+{
+	char* modes[] = { "idle", "walk", "run", "crawl" };
+	char* directions[] = { "D", "L", "R", "U" };
+	for (int m = 0; m < 4; m++)
+		for (int d = 0; d < 4; d++)
+		{
+			int row = 15 - (m * 4 + d);			// GFC counts sheet rows from the bottom
+			int lastFrame = (m == 0) ? 0 : 3;	// idle is a single frame
+			string name = string(modes[m]) + directions[d];
+			pSprite->LoadAnimation(file, (char*)name.c_str(), CSprite::Sheet(4, 16).Row(row).From(0).To(lastFrame));
+
+			// lying still on the ground: the first crawling frame
+			if (m == 3)
+				pSprite->LoadAnimation(file, (char*)(string("lie") + directions[d]).c_str(), CSprite::Sheet(4, 16).Row(row).From(0).To(0));
+		}
+}
+
 CMyGame::CMyGame(void) :
-	m_player(0, 0, "boy.png", 0)
+	m_player(0, 0, "char_prisoner.png", 0)
 {
 	m_pKiller = NULL;
 	m_pLevel = NULL;
+	m_mapWidth = m_mapHeight = 0;
 }
 
 CMyGame::~CMyGame(void)
@@ -156,12 +184,33 @@ bool Intersection(CVector a, CVector b, CVector c, CVector d)
 /////////////////////////////////////////////////////
 // Map helpers
 
-// The map is written top row first, but GFC's y axis points up, so row 0 of the map is y = 11
+// The map is written top row first, but GFC's y axis points up, so row 0 of the map is the top: y = height - 1
 char CMyGame::TileAt(int x, int y)
 {
-	if (!m_pLevel || x < 0 || x >= 20 || y < 0 || y >= 12)
+	if (!m_pLevel || x < 0 || x >= m_mapWidth || y < 0 || y >= m_mapHeight)
 		return '#';
-	return m_pLevel->map[11 - y][x];
+	return m_pLevel->map[m_mapHeight - 1 - y][x];
+}
+
+char CMyGame::TileUnder(CVector pos)
+{
+	return TileAt((int)floorf(pos.m_x / TILE_SIZE), (int)floorf(pos.m_y / TILE_SIZE));
+}
+
+// GFC adds a scroll offset to everything it draws (sprites, lines and text). Moving the world left by the
+// camera's position makes the camera follow the player. A map smaller than the window is centred instead.
+void CMyGame::SetCamera(CGraphics* g)
+{
+	auto scroll = [](float mapSize, float windowSize, float playerPos)
+	{
+		if (mapSize <= windowSize)
+			return (windowSize - mapSize) / 2;						// small map: centre it
+		float camera = playerPos - windowSize / 2;					// big map: keep the player in the middle...
+		camera = max(0.f, min(camera, mapSize - windowSize));		// ...but never show beyond the edge of the map
+		return -camera;
+	};
+	g->SetScrollPos(CVector(scroll(m_mapWidth * TILE_SIZE, g->GetWidth(), m_player.GetPosition().m_x),
+							scroll(m_mapHeight * TILE_SIZE, g->GetHeight(), m_player.GetPosition().m_y)));
 }
 
 
@@ -199,23 +248,36 @@ void CMyGame::MoveWithCollision(CSprite* pSprite, char* walkable)
 	pSprite->SetPosition(newPos);
 }
 
-// Chooses walkL/R/U/D from the direction of movement ("idle" when standing still).
-// When moving diagonally, the horizontal animation is used.
-void CMyGame::UpdateWalkAnimation(CSprite* pSprite)
+// Plays the animation for the movement mode ("walk", "run" or "crawl") in the direction of movement.
+// When moving diagonally, the horizontal direction is used. A sprite that stops keeps facing the same way
+// and stands ("idle") - or, when crawling, lies still ("lie").
+void CMyGame::UpdateAnimation(CSprite* pSprite, char* mode)
 {
 	CVector v = pSprite->GetVelocity();
-	char* anim = "idle";
+	bool crawling = strcmp(mode, "crawl") == 0;
+
+	// direction letter: the current one (last letter of the animation name), or the direction of movement
+	const char* current = pSprite->GetCurrentAnimation();
+	char direction = current ? current[strlen(current) - 1] : 'D';
 	if (v.Length() > 0)
 	{
 		if (fabs(v.m_x) >= fabs(v.m_y))
-			anim = v.m_x > 0 ? "walkR" : "walkL";
+			direction = v.m_x > 0 ? 'R' : 'L';
 		else
-			anim = v.m_y > 0 ? "walkU" : "walkD";
+			direction = v.m_y > 0 ? 'U' : 'D';
 	}
 
+	string name;
+	int fps;
+	if (v.Length() == 0)
+		{ name = crawling ? "lie" : "idle";	fps = 1; }
+	else
+		{ name = mode;	fps = crawling ? 6 : strcmp(mode, "run") == 0 ? 12 : 8; }
+	name += direction;
+
 	// only switch when the animation changes, otherwise it would restart from the first frame every frame
-	if (!pSprite->IsAnimationPlaying(anim))
-		pSprite->SetAnimation(anim);
+	if (!pSprite->IsAnimationPlaying((char*)name.c_str()))
+		pSprite->SetAnimation((char*)name.c_str(), fps);
 }
 
 
@@ -294,8 +356,8 @@ void CMyGame::CreateGraph()
 
 	// nodes
 	m_graph.clear();
-	for (int y = 0; y < 12; y++)
-		for (int x = 0; x < 20; x++)
+	for (int y = 0; y < m_mapHeight; y++)
+		for (int x = 0; x < m_mapWidth; x++)
 			if (isFloor(x, y))
 			{
 				m_nodeAt[y][x] = (int)m_graph.size();
@@ -305,8 +367,8 @@ void CMyGame::CreateGraph()
 				m_nodeAt[y][x] = -1;
 
 	// connections
-	for (int y = 0; y < 12; y++)
-		for (int x = 0; x < 20; x++)
+	for (int y = 0; y < m_mapHeight; y++)
+		for (int x = 0; x < m_mapWidth; x++)
 		{
 			if (!isFloor(x, y))
 				continue;
@@ -328,7 +390,7 @@ int CMyGame::NodeAt(CVector pos)
 {
 	int x = (int)floorf(pos.m_x / TILE_SIZE);
 	int y = (int)floorf(pos.m_y / TILE_SIZE);
-	if (x < 0 || x >= 20 || y < 0 || y >= 12)
+	if (x < 0 || x >= m_mapWidth || y < 0 || y >= m_mapHeight)
 		return -1;
 	return m_nodeAt[y][x];
 }
@@ -373,13 +435,27 @@ void CMyGame::OnUpdate()
 	if (IsKeyDown(SDLK_w)) dir.m_y += 1;
 	if (IsKeyDown(SDLK_s)) dir.m_y -= 1;
 
-	m_player.SetVelocity(Normalise(dir) * SPEED_PLAYER);	// normalised, so diagonal movement is not faster
-	UpdateWalkAnimation(&m_player);
+	// Movement mode: crawling inside the ventilation ducts, running while Shift is held, otherwise walking
+	char* mode = "walk";
+	float speed = SPEED_PLAYER;
+	if (strchr(CRAWL_TILES, TileUnder(m_player.GetPosition())))
+	{
+		mode = "crawl";
+		speed = SPEED_CRAWL;
+	}
+	else if (IsKeyDown(SDLK_LSHIFT) || IsKeyDown(SDLK_RSHIFT))
+	{
+		mode = "run";
+		speed = SPEED_RUN;
+	}
+
+	m_player.SetVelocity(Normalise(dir) * speed);	// normalised, so diagonal movement is not faster
+	UpdateAnimation(&m_player, mode);
 	MoveWithCollision(&m_player, PLAYER_WALKABLE);
 
 	// Level exits: the ladder (to the roof) and the drainpipe (to the yard) lead to the next level; the raft wins the game.
 	// (Level 1 is left through the scraped vent - that comes with the scraping mechanic.)
-	char tile = TileAt((int)floorf(m_player.GetPosition().m_x / TILE_SIZE), (int)floorf(m_player.GetPosition().m_y / TILE_SIZE));
+	char tile = TileUnder(m_player.GetPosition());
 	if (tile == 'H' || tile == 'D')
 		NewLevel();
 	else if (tile == 'E')
@@ -402,7 +478,7 @@ void CMyGame::OnUpdate()
 		}
 		else
 			pGuard->SetSpeed(0);	// player out of range (or already reached): stop, but keep the direction the guard is facing
-		UpdateWalkAnimation(pGuard);
+		UpdateAnimation(pGuard, "walk");
 		MoveWithCollision(pGuard, GUARD_WALKABLE);
 	}
 
@@ -457,19 +533,22 @@ void CMyGame::OnUpdate()
 
 void CMyGame::OnDraw(CGraphics* g)
 {
+	// the world, seen through the camera
+	SetCamera(g);
 	m_tiles.for_each(&CSprite::Draw, g);
 	m_player.Draw(g);
 	for (CSprite* pGuard : m_guards)
 		pGuard->Draw(g);
+	if (m_pKiller)
+		g->DrawLine(m_pKiller->GetPosition(), m_player.GetPosition(), 4, CColor::Red());
 
+	// text stays in place on the screen, so the camera scroll is switched off for it
+	g->ResetScrollPos();
 	if (m_pLevel)
 		*g << font(20) << color(CColor::White()) << top << left << m_pLevel->name << endl;
 
 	if (m_pKiller)
-	{
-		g->DrawLine(m_pKiller->GetPosition(), m_player.GetPosition(), 4, CColor::Red());
 		*g << font(48) << color(CColor::Red()) << vcenter << center << "WASTED!" << endl;
-	}
 	else if (IsGameOver())
 		*g << font(48) << color(CColor::DarkBlue()) << vcenter << center << "YOU ESCAPED FROM ALCATRAZ" << endl;
 }
@@ -481,13 +560,10 @@ void CMyGame::OnDraw(CGraphics* g)
 void CMyGame::OnInitialize()
 {
 	// Prepare the Player for the first use (the map tiles are created in OnStartLevel)
-	m_player.LoadAnimation("player.png", "walkR", CSprite::Sheet(13, 21).Row(9).From(0).To(8));
-	m_player.LoadAnimation("player.png", "walkD", CSprite::Sheet(13, 21).Row(10).From(0).To(8));
-	m_player.LoadAnimation("player.png", "walkL", CSprite::Sheet(13, 21).Row(11).From(0).To(8));
-	m_player.LoadAnimation("player.png", "walkU", CSprite::Sheet(13, 21).Row(12).From(0).To(8));
-	m_player.LoadAnimation("player.png", "idle",  CSprite::Sheet(13, 21).Row(13).From(0).To(0));  //  CSprite::Sheet(13, 21).Tile(0, 13));
+	LoadCharacter(&m_player, "char_prisoner.png");
 
 	// The guards are added back level by level, together with their patrol routes, in the guard AI step
+	// (each one will be created with: LoadCharacter(pGuard, "char_guard.png"))
 }
 
 // called when a new game is requested (e.g. when F2 pressed)
@@ -513,19 +589,25 @@ void CMyGame::OnStartLevel(Sint16 nLevel)
 		return;		// level 0 is the menu
 	m_pLevel = &levels[nLevel - 1];
 
+	// map size: the length of a row, and the number of rows
+	m_mapWidth = (int)strlen(m_pLevel->map[0]);
+	m_mapHeight = 0;
+	while (m_mapHeight < MAP_MAX_H && m_pLevel->map[m_mapHeight])
+		m_mapHeight++;
+
 	// one sprite per tile, at the tile's centre
 	m_tiles.delete_all();
-	for (int y = 0; y < 12; y++)
-		for (int x = 0; x < 20; x++)
+	for (int y = 0; y < m_mapHeight; y++)
+		for (int x = 0; x < m_mapWidth; x++)
 			m_tiles.push_back(new CSprite(x * TILE_SIZE + TILE_SIZE / 2, y * TILE_SIZE + TILE_SIZE / 2, TileImage(TileAt(x, y)), 0));
 
 	// navigation graph for this map (used by the guards)
 	CreateGraph();
 
 	// the player starts on the level's start tile (startY is counted from the top, like the map)
-	m_player.SetPosition(m_pLevel->startX * TILE_SIZE + TILE_SIZE / 2, (11 - m_pLevel->startY) * TILE_SIZE + TILE_SIZE / 2);
+	m_player.SetPosition(m_pLevel->startX * TILE_SIZE + TILE_SIZE / 2, (m_mapHeight - 1 - m_pLevel->startY) * TILE_SIZE + TILE_SIZE / 2);
 	m_player.SetVelocity(0, 0);
-	m_player.SetAnimation("idle");
+	m_player.SetAnimation("idleD");
 }
 
 // called when the game is over

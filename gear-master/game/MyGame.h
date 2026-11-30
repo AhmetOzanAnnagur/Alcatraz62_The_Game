@@ -1,10 +1,15 @@
 #pragma once
 
-// One level: a 20 x 12 tile map, written top row first (exactly as it appears on screen)
+// Largest map size in tiles. The window shows 20 x 12 tiles; a wider map scrolls with the player.
+#define MAP_MAX_W	64
+#define MAP_MAX_H	12
+
+// One level: a tile map written top row first (exactly as it appears on screen).
+// All rows must have the same length; the map's width and height are taken from the rows.
 struct LEVEL
 {
 	char* name;					// shown at the top of the screen
-	char* map[12];				// one character per 64 x 64 tile (see the legend in MyGame.cpp)
+	char* map[MAP_MAX_H];		// one character per 64 x 64 tile (see the legend in MyGame.cpp); unused rows stay NULL
 	int startX, startY;			// player start tile: column, and row counted from the top
 };
 
@@ -31,7 +36,7 @@ public:
 	list<CVector> waypoints;	// tile centres to walk through, found by A*
 	int goalNode = -1;			// graph node the current path leads to
 
-	CGuard() : CSprite(0, 0, "guard.png", 0) { }
+	CGuard() : CSprite(0, 0, "char_guard.png", 0) { }
 };
 
 class CMyGame : public CGame
@@ -43,17 +48,20 @@ class CMyGame : public CGame
 
 	CSpriteList m_tiles;			// Tiles of the current level (one sprite per tile, for drawing)
 	LEVEL* m_pLevel;				// The current level
+	int m_mapWidth, m_mapHeight;	// Size of the current level's map, in tiles
 
-	vector<NODE> m_graph;			// Navigation graph for the guards
-	int m_nodeAt[12][20];			// Graph node index for each tile (-1 for walls)
+	vector<NODE> m_graph;					// Navigation graph for the guards
+	int m_nodeAt[MAP_MAX_H][MAP_MAX_W];		// Graph node index for each tile (-1 for walls)
 
 	// Map helpers
 	char TileAt(int x, int y);		// map symbol at tile (x, y), y counted up from the bottom; '#' outside the map
+	char TileUnder(CVector pos);	// map symbol of the tile containing the point pos
+	void SetCamera(CGraphics* g);	// scrolls the view to follow the player (or centres a map smaller than the window)
 
 	// Movement helpers (used by the player and the guards)
 	bool IsBlocked(CVector pos, char* walkable);					// true if a character at pos would overlap a tile not listed in walkable
 	void MoveWithCollision(CSprite* pSprite, char* walkable);		// moves the sprite by its velocity, sliding along blocked tiles
-	void UpdateWalkAnimation(CSprite* pSprite);						// plays the walk animation that matches the sprite's direction
+	void UpdateAnimation(CSprite* pSprite, char* mode);			// plays the "walk", "run" or "crawl" animation matching the sprite's direction
 
 	// Pathfinding helpers (used by the guards)
 	void CreateGraph();									// builds m_graph and m_nodeAt from the tile layout
