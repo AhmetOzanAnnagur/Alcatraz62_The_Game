@@ -6,21 +6,26 @@
 #define SPEED_PLAYER	100		// walking
 #define SPEED_RUN		170		// running (Shift)
 #define SPEED_CRAWL		60		// crawling through the ventilation ducts
-#define SPEED_GUARD		80		// slower than the player, so the player can get away
 
 #define CRAWL_TILES		"vosH"	// inside the ducts the player crawls
 
 #define TILE_SIZE			64
 #define CHARACTER_RADIUS	20	// half the size of a character's collision box; smaller than half a tile, so characters fit through corridors
-#define GUARD_STOP_DISTANCE	32	// a guard this close to the player stops instead of jittering on top of them
-#define DETECTION_RADIUS	300	// guards notice the player within this distance (about 4.5 tiles)
 #define WAYPOINT_REACHED	4	// a guard this close to a waypoint moves on to the next one
+
+// Level 1: scraping and the guard who listens (the design values from the worksheet)
+#define SCRAPE_TIME			20.f	// seconds of scraping to open the vent (12 s in the worksheet was too easy: the vent opened before the guard came round)
+#define NOISE_RADIUS		256		// guards hear scraping closer than this (4 tiles)
+#define LOOK_TIME			3.f		// seconds a guard looks into the cell
+#define PATROL_SPEED		70		// guard walking his route, or back to it
+#define INVESTIGATE_SPEED	110		// guard hurrying to check a noise
 
 /////////////////////////////////////////////////////
 // Levels
 //
 // Map legend - one character per 64 x 64 tile:
 //   #  wall               .  floor             |  cell bars          b  bed
+//   :  cell floor (looks like floor, but only prisoners are inside the cells - not part of the guards' graph)
 //   S  vent in the cell wall (the player scrapes it open in level 1)
 //   v  ventilation duct   o  vent grille above a guard corridor   s  safe, dark part of the duct
 //   _  guard corridor (below the ducts; the player cannot go there)  H  ladder up to the roof (exit)
@@ -30,23 +35,23 @@
 //   R  rock               E  raft (escape!)
 
 #define LEVEL_COUNT		4
-#define PLAYER_WALKABLE	".bvosHrhD,zE"		// tiles the player can stand on
+#define PLAYER_WALKABLE	".:bvosHrhD,zE"		// tiles the player can stand on
 #define GUARD_WALKABLE	"._or,z"			// tiles the guards can stand on
 
 LEVEL levels[LEVEL_COUNT] =
 {
 	{ "Level 1 - The Cell Block",
 	  { "#####S#######",
-		"#b.#b.#b.#b.#",
-		"#..#..#..#..#",
+		"#b:#b:#b:#b:#",
+		"#::#::#::#::#",
 		"#||#||#||#||#",
 		"#...........#",
 		"#...........#",
 		"#||#||#||#||#",
-		"#..#..#..#..#",
-		"#.b#.b#.b#.b#",
+		"#::#::#::#::#",
+		"#:b#:b#:b#:b#",
 		"#############" }, 5, 2 },
- 
+
 	{ "Level 2 - The Utility Corridors",
 	  { "####################",
 		"#####_####_####_##H#",
@@ -94,7 +99,8 @@ LEVEL levels[LEVEL_COUNT] =
 struct TILE_IMAGE { char symbol; char* file; };
 TILE_IMAGE tileImages[] =
 {
-	{ '#', "tile_wall.png" },	{ '.', "tile_floor.png" },		{ '|', "tile_bars.png" },		{ 'b', "tile_bed.png" },
+	{ '#', "tile_wall.png" },	{ '.', "tile_floor.png" },		{ ':', "tile_floor.png" },
+	{ '|', "tile_bars.png" },	{ 'b', "tile_bed.png" },
 	{ 'S', "tile_scrapevent.png" },	{ 'v', "tile_vent.png" },	{ 'o', "tile_grille.png" },		{ 's', "tile_safe.png" },
 	{ '_', "tile_corridor.png" },	{ 'H', "tile_ladder.png" },	{ 'r', "tile_roof.png" },		{ '=', "tile_parapet.png" },
 	{ 'c', "tile_chimney.png" },	{ 'L', "tile_searchlight.png" },	{ 'h', "tile_hatch.png" },	{ 'D', "tile_drainpipe.png" },
@@ -138,9 +144,11 @@ void LoadCharacter(CSprite* pSprite, char* file)
 CMyGame::CMyGame(void) :
 	m_player(0, 0, "char_prisoner.png", 0)
 {
-	m_pKiller = NULL;
+	m_pCatcher = NULL;
 	m_pLevel = NULL;
 	m_mapWidth = m_mapHeight = 0;
+	m_scraping = false;
+	m_scrapeProgress = 0;
 }
 
 CMyGame::~CMyGame(void)
@@ -197,6 +205,12 @@ char CMyGame::TileUnder(CVector pos)
 	return TileAt((int)floorf(pos.m_x / TILE_SIZE), (int)floorf(pos.m_y / TILE_SIZE));
 }
 
+// Lets the code use the same coordinates as the map strings: column, and row counted from the top
+CVector CMyGame::TileCentre(int col, int row)
+{
+	return CVector(col * TILE_SIZE + TILE_SIZE / 2, (m_mapHeight - 1 - row) * TILE_SIZE + TILE_SIZE / 2);
+}
+
 // GFC adds a scroll offset to everything it draws (sprites, lines and text). Moving the world left by the
 // camera's position makes the camera follow the player. A map smaller than the window is centred instead.
 void CMyGame::SetCamera(CGraphics* g)
@@ -248,28 +262,29 @@ void CMyGame::MoveWithCollision(CSprite* pSprite, char* walkable)
 	pSprite->SetPosition(newPos);
 }
 
-// Plays the animation for the movement mode ("walk", "run" or "crawl") in the direction of movement.
-// When moving diagonally, the horizontal direction is used. A sprite that stops keeps facing the same way
-// and stands ("idle") - or, when crawling, lies still ("lie").
+// Plays the animation for the movement mode ("walk", "run" or "crawl") in the direction the sprite faces.
+// When facing diagonally, the horizontal direction is used. A sprite that stops stands ("idle") - or, when
+// crawling, lies still ("lie") - facing the same way.
 void CMyGame::UpdateAnimation(CSprite* pSprite, char* mode)
 {
-	CVector v = pSprite->GetVelocity();
+	CVector facing = pSprite->GetNormalisedVelocity();		// kept by SetSpeed(0), so a sprite standing still can face a direction
+	bool moving = pSprite->GetSpeed() > 0;
 	bool crawling = strcmp(mode, "crawl") == 0;
 
-	// direction letter: the current one (last letter of the animation name), or the direction of movement
+	// direction letter: from the facing direction, or (if there is none) the current one - the last letter of the animation name
 	const char* current = pSprite->GetCurrentAnimation();
 	char direction = current ? current[strlen(current) - 1] : 'D';
-	if (v.Length() > 0)
+	if (facing.Length() > 0)
 	{
-		if (fabs(v.m_x) >= fabs(v.m_y))
-			direction = v.m_x > 0 ? 'R' : 'L';
+		if (fabs(facing.m_x) >= fabs(facing.m_y))
+			direction = facing.m_x > 0 ? 'R' : 'L';
 		else
-			direction = v.m_y > 0 ? 'U' : 'D';
+			direction = facing.m_y > 0 ? 'U' : 'D';
 	}
 
 	string name;
 	int fps;
-	if (v.Length() == 0)
+	if (!moving)
 		{ name = crawling ? "lie" : "idle";	fps = 1; }
 	else
 		{ name = mode;	fps = crawling ? 6 : strcmp(mode, "run") == 0 ? 12 : 8; }
@@ -284,7 +299,7 @@ void CMyGame::UpdateAnimation(CSprite* pSprite, char* mode)
 /////////////////////////////////////////////////////
 // Pathfinding
 
-// A* algorithm: the Dijkstra algorithm from the lectures, but the open node chosen next is the one
+// A* algorithm: the Dijkstra algorithm, but the open node chosen next is the one
 // with the lowest estimated total length: cost so far + straight-line distance to the goal (heuristic).
 // Fills path with node indices from nStart to nGoal. Returns false if there is no path.
 bool PathFind(vector<NODE>& graph, int nStart, int nGoal, vector<int>& path)
@@ -395,29 +410,164 @@ int CMyGame::NodeAt(CVector pos)
 	return m_nodeAt[y][x];
 }
 
-void CMyGame::PlanPath(CGuard* pGuard, int goalNode)
+// The "closest node" search from the waypointing workshop
+int CMyGame::NearestNode(CVector pos)
 {
-	pGuard->goalNode = goalNode;
-	pGuard->waypoints.clear();
+	int nearest = -1;
+	for (unsigned i = 0; i < m_graph.size(); i++)
+		if (nearest < 0 || Distance(m_graph[i].pos, pos) < Distance(m_graph[nearest].pos, pos))
+			nearest = i;
+	return nearest;
+}
+
+void CMyGame::PlanPath(CGuard* pGuard, CVector place)
+{
+	pGuard->path.clear();
 
 	int startNode = NodeAt(pGuard->GetPosition());
-	vector<int> path;
-	if (startNode < 0 || !PathFind(m_graph, startNode, goalNode, path))
+	int goalNode = NodeAt(place);
+	vector<int> nodes;
+	if (startNode < 0 || goalNode < 0 || !PathFind(m_graph, startNode, goalNode, nodes))
 		return;
 
 	// the first node is the tile the guard is already standing on, so it is skipped
-	for (unsigned i = 1; i < path.size(); i++)
-		pGuard->waypoints.push_back(m_graph[path[i]].pos);
+	for (unsigned i = 1; i < nodes.size(); i++)
+		pGuard->path.push_back(m_graph[nodes[i]].pos);
 }
 
-void CMyGame::FollowPath(CGuard* pGuard, CVector target)
+// Seek (behaviour patterns lecture): head straight for a point at the given speed
+void MoveTowards(CSprite* pSprite, CVector target, float speed)
 {
-	// drop the waypoints the guard has reached
-	while (!pGuard->waypoints.empty() && Distance(pGuard->GetPosition(), pGuard->waypoints.front()) < WAYPOINT_REACHED)
-		pGuard->waypoints.pop_front();
+	pSprite->SetVelocity(Normalise(target - pSprite->GetPosition()) * speed);
+}
 
-	CVector next = pGuard->waypoints.empty() ? target : pGuard->waypoints.front();
-	pGuard->SetVelocity(Normalise(next - pGuard->GetPosition()) * SPEED_GUARD);
+// Waypointing: drop the points already reached, then seek the next one. An empty path means "arrived".
+void CMyGame::FollowPath(CGuard* pGuard, float speed)
+{
+	while (!pGuard->path.empty() && Distance(pGuard->GetPosition(), pGuard->path.front()) < WAYPOINT_REACHED)
+		pGuard->path.pop_front();
+
+	if (pGuard->path.empty())
+		pGuard->SetSpeed(0);		// arrived: stop, but keep facing the same way
+	else
+		MoveTowards(pGuard, pGuard->path.front(), speed);
+}
+
+
+/////////////////////////////////////////////////////
+// Guard AI: a finite state machine
+//
+//   PATROL --hears scraping--> INVESTIGATE --player still scraping while he looks--> ALARM (caught)
+//      ^                             |
+//      |                   looked for 3 s, nothing
+//      |                             v
+//      +----back on his route---- RETURN --hears scraping again--> INVESTIGATE
+
+void CMyGame::AddGuard(vector<CVector> route)
+{
+	CGuard* pGuard = new CGuard;
+	LoadCharacter(pGuard, "char_guard.png");
+	pGuard->route = route;
+	pGuard->SetPosition(route[0]);
+	pGuard->routeIndex = 1 % route.size();		// he starts on the first waypoint, so he walks to the second
+	pGuard->SetAnimation("idleD");
+	ChangeState(pGuard, PATROL);
+	m_guards.push_back(pGuard);
+}
+
+// Hearing (agent perception): a noise is heard within a radius. Sound goes through walls and bars,
+// so a distance check is enough - and the guard only hears it while the player is actually scraping.
+bool CMyGame::CanHear(CGuard* pGuard)
+{
+	return m_scraping && Distance(pGuard->GetPosition(), m_player.GetPosition()) < NOISE_RADIUS;
+}
+
+// Entry actions: run ONCE, when the guard enters a new state.
+// (WHEN to change state is decided by the transitions in UpdateGuard.)
+void CMyGame::ChangeState(CGuard* pGuard, GUARD_STATE newState)
+{
+	pGuard->state = newState;
+	switch (newState)
+	{
+	case PATROL:
+		break;		// nothing to set up: routeIndex already points to the next waypoint
+
+	case INVESTIGATE:
+	{
+		// A* to the place nearest to the noise that a guard can reach (the corridor in front of the cell)
+		pGuard->noisePos = m_player.GetPosition();
+		int spot = NearestNode(pGuard->noisePos);
+		if (spot >= 0)
+			PlanPath(pGuard, m_graph[spot].pos);
+		pGuard->lookTimer = LOOK_TIME;
+		break;
+	}
+
+	case RETURN:
+		// A* back to his route: to the waypoint he was walking to when he heard the noise, so he carries on with
+		// his round. (Testing showed that going to the NEAREST waypoint often sent him back the way he came, past
+		// the cell again - he heard the player again and never finished a round.)
+		PlanPath(pGuard, pGuard->route[pGuard->routeIndex]);
+		break;
+
+	case ALARM:
+		// caught in the act
+		pGuard->SetSpeed(0);
+		m_pCatcher = pGuard;
+		GameOver();
+		break;
+	}
+}
+
+// Actions and transitions: run EVERY frame. Nothing here waits - the state, the route index and the
+// look timer remember where the guard is, and every frame he does one small step.
+void CMyGame::UpdateGuard(CGuard* pGuard, float dt)
+{
+	switch (pGuard->state)
+	{
+	case PATROL:
+		// action: walk the route in a loop (after the last waypoint, % takes him back to the first)
+		if (Distance(pGuard->GetPosition(), pGuard->route[pGuard->routeIndex]) < WAYPOINT_REACHED)
+			pGuard->routeIndex = (pGuard->routeIndex + 1) % pGuard->route.size();
+		MoveTowards(pGuard, pGuard->route[pGuard->routeIndex], PATROL_SPEED);
+
+		// transition
+		if (CanHear(pGuard))
+			ChangeState(pGuard, INVESTIGATE);
+		break;
+
+	case INVESTIGATE:
+		if (!pGuard->path.empty())
+			FollowPath(pGuard, INVESTIGATE_SPEED);			// action: hurry to the cell
+		else
+		{
+			// action: stand still, look towards the noise and count down
+			pGuard->SetNormalisedVelocity(pGuard->noisePos - pGuard->GetPosition());
+			pGuard->SetSpeed(0);
+			pGuard->lookTimer -= dt;
+
+			// transitions - only while he is looking
+			if (m_scraping)
+				ChangeState(pGuard, ALARM);
+			else if (pGuard->lookTimer <= 0)
+				ChangeState(pGuard, RETURN);
+		}
+		break;
+
+	case RETURN:
+		// action
+		FollowPath(pGuard, PATROL_SPEED);
+
+		// transitions
+		if (CanHear(pGuard))
+			ChangeState(pGuard, INVESTIGATE);
+		else if (pGuard->path.empty())
+			ChangeState(pGuard, PATROL);
+		break;
+
+	case ALARM:
+		break;		// the game is over
+	}
 }
 
 
@@ -428,33 +578,51 @@ void CMyGame::OnUpdate()
 {
 	if (!IsGameMode()) return;
 
-	// Player control: WASD keys are added together, so two keys give diagonal movement
-	CVector dir(0, 0);
-	if (IsKeyDown(SDLK_a)) dir.m_x -= 1;
-	if (IsKeyDown(SDLK_d)) dir.m_x += 1;
-	if (IsKeyDown(SDLK_w)) dir.m_y += 1;
-	if (IsKeyDown(SDLK_s)) dir.m_y -= 1;
+	float dt = GetDeltaTime() / 1000.f;		// seconds since the last frame (about 1/60)
 
-	// Movement mode: crawling inside the ventilation ducts, running while Shift is held, otherwise walking
-	char* mode = "walk";
-	float speed = SPEED_PLAYER;
-	if (strchr(CRAWL_TILES, TileUnder(m_player.GetPosition())))
+	// Scraping (level 1): hold E while standing right below the vent - the tile above the player is the vent.
+	// It makes noise. Progress grows by dt / SCRAPE_TIME per frame, so it reaches 1 after SCRAPE_TIME seconds.
+	bool atVent = TileUnder(m_player.GetPosition() + CVector(0, TILE_SIZE)) == 'S';
+	m_scraping = atVent && IsKeyDown(SDLK_e);
+	if (m_scraping)
 	{
-		mode = "crawl";
-		speed = SPEED_CRAWL;
+		m_scrapeProgress += dt / SCRAPE_TIME;
+		m_player.SetNormalisedVelocity(CVector(0, 1));		// face the vent...
+		m_player.SetSpeed(0);								// ...and stand still while scraping
+		UpdateAnimation(&m_player, "walk");
+		if (m_scrapeProgress >= 1)
+			NewLevel();										// the vent is open: on to the utility corridors
 	}
-	else if (IsKeyDown(SDLK_LSHIFT) || IsKeyDown(SDLK_RSHIFT))
+	else
 	{
-		mode = "run";
-		speed = SPEED_RUN;
-	}
+		// Player control: WASD keys are added together, so two keys give diagonal movement
+		CVector dir(0, 0);
+		if (IsKeyDown(SDLK_a)) dir.m_x -= 1;
+		if (IsKeyDown(SDLK_d)) dir.m_x += 1;
+		if (IsKeyDown(SDLK_w)) dir.m_y += 1;
+		if (IsKeyDown(SDLK_s)) dir.m_y -= 1;
 
-	m_player.SetVelocity(Normalise(dir) * speed);	// normalised, so diagonal movement is not faster
-	UpdateAnimation(&m_player, mode);
-	MoveWithCollision(&m_player, PLAYER_WALKABLE);
+		// Movement mode: crawling inside the ventilation ducts, running while Shift is held, otherwise walking
+		char* mode = "walk";
+		float speed = SPEED_PLAYER;
+		if (strchr(CRAWL_TILES, TileUnder(m_player.GetPosition())))
+		{
+			mode = "crawl";
+			speed = SPEED_CRAWL;
+		}
+		else if (IsKeyDown(SDLK_LSHIFT) || IsKeyDown(SDLK_RSHIFT))
+		{
+			mode = "run";
+			speed = SPEED_RUN;
+		}
+
+		m_player.SetVelocity(Normalise(dir) * speed);	// normalised, so diagonal movement is not faster
+		UpdateAnimation(&m_player, mode);
+		MoveWithCollision(&m_player, PLAYER_WALKABLE);
+	}
 
 	// Level exits: the ladder (to the roof) and the drainpipe (to the yard) lead to the next level; the raft wins the game.
-	// (Level 1 is left through the scraped vent - that comes with the scraping mechanic.)
+	// (Level 1 is left through the scraped vent, above.)
 	char tile = TileUnder(m_player.GetPosition());
 	if (tile == 'H' || tile == 'D')
 		NewLevel();
@@ -464,70 +632,12 @@ void CMyGame::OnUpdate()
 		return;
 	}
 
-	// Guards: chase the player within the detection radius, using A* to find a way around walls
+	// Guards: the state machine decides what to do, then they move with the same collision rules as the player
 	for (CGuard* pGuard : m_guards)
 	{
-		float distance = Distance(m_player.GetPosition(), pGuard->GetPosition());
-		if (distance < DETECTION_RADIUS && distance > GUARD_STOP_DISTANCE)
-		{
-			// plan a new path only when the player has moved to another tile
-			int playerNode = NodeAt(m_player.GetPosition());
-			if (playerNode >= 0 && playerNode != pGuard->goalNode)
-				PlanPath(pGuard, playerNode);
-			FollowPath(pGuard, m_player.GetPosition());
-		}
-		else
-			pGuard->SetSpeed(0);	// player out of range (or already reached): stop, but keep the direction the guard is facing
-		UpdateAnimation(pGuard, "walk");
+		UpdateGuard(pGuard, dt);
+		UpdateAnimation(pGuard, pGuard->state == INVESTIGATE ? "run" : "walk");
 		MoveWithCollision(pGuard, GUARD_WALKABLE);
-	}
-
-	// LINE OF SIGHT TEST
-	for (CSprite* pGuard : m_guards)
-	{
-		// by default, we assume each guard can become a killer
-		m_pKiller = pGuard;
-
-		// browse through all tiles - if line of sight test shows any tile to obscure the player, then we have no killer after all
-		for (CSprite* pTile : m_tiles)
-		{
-			// Check intersection of the "Guard - Player" sight line with both diagonals of the tile.
-			// If there is intersection - there is no killer - so, m_pKiller = NULL;
-
-			// TO DO:
-			// Call the Intersection function twice, once for each diagonal of the tile
-			// If the function returns true in any case, call the following:
-				m_pKiller = NULL;
-			
-
-
-			if (m_pKiller == NULL)
-				break;	// small optimisation, if line of sight test already failed, no point to look further
-		}
-
-		// if the player is in plain sight of the guard...
-		if (m_pKiller)
-		{
-			// Additional test - only killing if the player within 60 degrees from the guard's front (they have no eyes in the back of their head)
-			CVector v = m_player.GetPosition() - pGuard->GetPosition();
-			
-			// TO DO: Calculate the Dot Product of the displacement vector (v - calculated above) and the guard's velocity vector.
-			// Normalise both vectors for the dot!
-			// If the result is greater than 0.5, the player is within 60 degrees from the front of the guard.
-			// Otherwise, the guard should not see the player (again, m_pKiller = NULL)
-		
-		
-
-
-		
-		}
-		
-		// if still the killer found - the game is over and look no more!
-		if (m_pKiller)
-		{
-			GameOver();
-			return;
-		}
 	}
 }
 
@@ -536,19 +646,39 @@ void CMyGame::OnDraw(CGraphics* g)
 	// the world, seen through the camera
 	SetCamera(g);
 	m_tiles.for_each(&CSprite::Draw, g);
+	if (m_scraping)
+		g->DrawCircle(m_player.GetPosition(), NOISE_RADIUS, CColor(230, 120, 40));		// how far the scraping can be heard
 	m_player.Draw(g);
-	for (CSprite* pGuard : m_guards)
+	for (CGuard* pGuard : m_guards)
+	{
 		pGuard->Draw(g);
-	if (m_pKiller)
-		g->DrawLine(m_pKiller->GetPosition(), m_player.GetPosition(), 4, CColor::Red());
+
+		// "?" above a guard checking a noise, "!" when he has caught the player
+		if (pGuard->state == INVESTIGATE || pGuard->state == ALARM)
+		{
+			CVector above = pGuard->GetPosition() + CVector(-6, 44);
+			*g << font(28) << color(pGuard->state == ALARM ? CColor::Red() : CColor::Yellow()) << xy(above.m_x, above.m_y)
+			   << (pGuard->state == ALARM ? "!" : "?") << flush;
+		}
+	}
+	if (m_pCatcher)
+		g->DrawLine(m_pCatcher->GetPosition(), m_player.GetPosition(), 4, CColor::Red());
 
 	// text stays in place on the screen, so the camera scroll is switched off for it
 	g->ResetScrollPos();
 	if (m_pLevel)
 		*g << font(20) << color(CColor::White()) << top << left << m_pLevel->name << endl;
 
-	if (m_pKiller)
-		*g << font(48) << color(CColor::Red()) << vcenter << center << "WASTED!" << endl;
+	// level 1: how far the vent is scraped open
+	if (GetLevel() == 1)
+	{
+		*g << font(18) << color(CColor::White()) << "Vent: " << (int)(m_scrapeProgress * 100) << " %   (hold E below the vent to scrape)" << endl;
+		if (m_scraping)
+			*g << color(CColor(255, 160, 60)) << "Scraping... the guards can hear you!" << endl;
+	}
+
+	if (m_pCatcher)
+		*g << font(48) << color(CColor::Red()) << vcenter << center << "CAUGHT!" << endl;
 	else if (IsGameOver())
 		*g << font(48) << color(CColor::DarkBlue()) << vcenter << center << "YOU ESCAPED FROM ALCATRAZ" << endl;
 }
@@ -562,8 +692,7 @@ void CMyGame::OnInitialize()
 	// Prepare the Player for the first use (the map tiles are created in OnStartLevel)
 	LoadCharacter(&m_player, "char_prisoner.png");
 
-	// The guards are added back level by level, together with their patrol routes, in the guard AI step
-	// (each one will be created with: LoadCharacter(pGuard, "char_guard.png"))
+	// The guards are created level by level, with their patrol routes, in OnStartLevel
 }
 
 // called when a new game is requested (e.g. when F2 pressed)
@@ -577,8 +706,8 @@ void CMyGame::OnDisplayMenu()
 // as a second phase after a menu or a welcome screen
 void CMyGame::OnStartGame()
 {
-	// GFC calls OnStartLevel(1) right after this, which sets up the map and places the player
-	m_pKiller = NULL;
+	// GFC calls OnStartLevel(1) right after this, which sets up the map, the player and the guards
+	m_pCatcher = NULL;
 }
 
 // called when a new level started - first call for nLevel = 1
@@ -604,10 +733,20 @@ void CMyGame::OnStartLevel(Sint16 nLevel)
 	// navigation graph for this map (used by the guards)
 	CreateGraph();
 
-	// the player starts on the level's start tile (startY is counted from the top, like the map)
-	m_player.SetPosition(m_pLevel->startX * TILE_SIZE + TILE_SIZE / 2, (m_mapHeight - 1 - m_pLevel->startY) * TILE_SIZE + TILE_SIZE / 2);
+	// the player starts on the level's start tile
+	m_player.SetPosition(TileCentre(m_pLevel->startX, m_pLevel->startY));
 	m_player.SetVelocity(0, 0);
 	m_player.SetAnimation("idleD");
+	m_scraping = false;
+	m_scrapeProgress = 0;
+
+	// guards of this level, each with his patrol route (tile column, row from the top - like the map)
+	for (CGuard* pGuard : m_guards)
+		delete pGuard;
+	m_guards.clear();
+	m_pCatcher = NULL;
+	if (nLevel == 1)		// a loop through the corridor, starting at the far end (bottom right) to give the player a calm start
+		AddGuard({ TileCentre(11, 5), TileCentre(1, 5), TileCentre(1, 4), TileCentre(11, 4) });
 }
 
 // called when the game is over
