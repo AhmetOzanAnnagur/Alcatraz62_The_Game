@@ -13,7 +13,7 @@
 #define CHARACTER_RADIUS	20	// half the size of a character's collision box; smaller than half a tile, so characters fit through corridors
 #define WAYPOINT_REACHED	4	// a guard this close to a waypoint moves on to the next one
 
-// Level 1: scraping and the guard who listens (the design values from the worksheet)
+// Level 1: scraping and the guards who listen (the design values from the worksheet)
 #define SCRAPE_TIME			20.f	// seconds of scraping to open the vent (12 s in the worksheet was too easy: the vent opened before the guard came round)
 #define NOISE_RADIUS		256		// guards hear scraping closer than this (4 tiles)
 #define LOOK_TIME			3.f		// seconds a guard looks into the cell
@@ -40,17 +40,22 @@
 
 LEVEL levels[LEVEL_COUNT] =
 {
+	// Rows of cells face corridors (never back to back), and the corridors form loops round the blocks.
+	// The player's cell is in the middle: its bars face the central corridor, so guards from every
+	// corridor pass close by - and come round the corners (A*) to look in through the bars.
 	{ "Level 1 - The Cell Block",
-	  { "#####S#######",
-		"#b:#b:#b:#b:#",
-		"#::#::#::#::#",
-		"#||#||#||#||#",
-		"#...........#",
-		"#...........#",
-		"#||#||#||#||#",
-		"#::#::#::#::#",
-		"#:b#:b#:b#:b#",
-		"#############" }, 5, 2 },
+	  { "####################",
+		"#b:#b:#:b###b:#:b###",
+		"#::#::#::#.#::#::###",
+		"#||#||#||#.#||#||###",
+		"#..................#",
+		"#.#||#||##.#######.#",
+		"#.#::#::##.#S#####.#",
+		"#.#b:#:b##.|:b#b:#.#",
+		"#.########.|::#::#.#",
+		"#..........####||#.#",
+		"#..................#",
+		"####################" }, 12, 8 },
 
 	{ "Level 2 - The Utility Corridors",
 	  { "####################",
@@ -590,6 +595,7 @@ void CMyGame::OnUpdate()
 		m_player.SetNormalisedVelocity(CVector(0, 1));		// face the vent...
 		m_player.SetSpeed(0);								// ...and stand still while scraping
 		UpdateAnimation(&m_player, "walk");
+		m_player.Update(GetTime());		// a sprite whose animation has just changed is only drawn after its next Update (speed is 0, so he does not move)
 		if (m_scrapeProgress >= 1)
 			NewLevel();										// the vent is open: on to the utility corridors
 	}
@@ -745,8 +751,13 @@ void CMyGame::OnStartLevel(Sint16 nLevel)
 		delete pGuard;
 	m_guards.clear();
 	m_pCatcher = NULL;
-	if (nLevel == 1)		// a loop through the corridor, starting at the far end (bottom right) to give the player a calm start
-		AddGuard({ TileCentre(11, 5), TileCentre(1, 5), TileCentre(1, 4), TileCentre(11, 4) });
+	// (the start points are chosen so that nobody hears the player during the first few seconds)
+	if (nLevel == 1)
+	{
+		AddGuard({ TileCentre(18, 4), TileCentre(1, 4) });												// up and down the corridor in front of the cells
+		AddGuard({ TileCentre(10, 9), TileCentre(10, 4), TileCentre(1, 4), TileCentre(1, 9) });		// round the lower left block
+		AddGuard({ TileCentre(10, 10), TileCentre(10, 2), TileCentre(10, 4), TileCentre(18, 4), TileCentre(18, 10) });	// a look into the alcove, then round the lower right block
+	}
 }
 
 // called when the game is over
