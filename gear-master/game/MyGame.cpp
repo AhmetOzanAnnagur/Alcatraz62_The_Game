@@ -7,18 +7,26 @@
 #define SPEED_RUN		170		// running (Shift)
 #define SPEED_CRAWL		60		// crawling through the ventilation ducts
 
-#define CRAWL_TILES		"vosH"	// inside the ducts the player crawls
+#define CRAWL_TILES		"vVosH"	// inside the ducts the player crawls
 
 #define TILE_SIZE			64
 #define CHARACTER_RADIUS	20	// half the size of a character's collision box; smaller than half a tile, so characters fit through corridors
 #define WAYPOINT_REACHED	4	// a guard this close to a waypoint moves on to the next one
 
-// Level 1: scraping and the guards who listen (the design values from the worksheet)
-#define SCRAPE_TIME			20.f	// seconds of scraping to open the vent (12 s in the worksheet was too easy: the vent opened before the guard came round)
-#define NOISE_RADIUS		256		// guards hear scraping closer than this (4 tiles)
-#define LOOK_TIME			3.f		// seconds a guard looks into the cell
+// Guards (the design values from the level 1 worksheet)
+#define LOOK_TIME			3.f		// seconds a guard looks at the place he came to check
 #define PATROL_SPEED		70		// guard walking his route, or back to it
 #define INVESTIGATE_SPEED	110		// guard hurrying to check a noise
+
+// Level 1: scraping the vent open
+#define SCRAPE_TIME			20.f	// seconds of scraping to open the vent (12 s in the worksheet was too easy: the vent opened before the guard came round)
+#define SCRAPE_NOISE		256		// scraping is loud: guards hear it closer than this (4 tiles)
+
+// Level 2: crawling through the dark ducts, above the guards and their flashlights
+#define CRAWL_NOISE			160		// crawling is quieter: guards hear it closer than this (2.5 tiles)
+#define SIGHT_RADIUS		256		// in the dark, the player sees this far (4 tiles)
+#define FLASHLIGHT_RANGE	192		// how far the beam reaches (3 tiles)
+#define FLASHLIGHT_ANGLE	30		// half the width of the beam, in degrees
 
 /////////////////////////////////////////////////////
 // Levels
@@ -28,6 +36,7 @@
 //   :  cell floor (looks like floor, but only prisoners are inside the cells - not part of the guards' graph)
 //   S  vent in the cell wall (the player scrapes it open in level 1)
 //   v  ventilation duct   o  vent grille above a guard corridor   s  safe, dark part of the duct
+//   V  duct running right above a guard corridor (the guards walk underneath it)
 //   _  guard corridor (below the ducts; the player cannot go there)  H  ladder up to the roof (exit)
 //   r  roof               =  roof edge         c  chimney            L  searchlight
 //   h  roof hatch         D  drainpipe down to the yard (exit)
@@ -35,8 +44,8 @@
 //   R  rock               E  raft (escape!)
 
 #define LEVEL_COUNT		4
-#define PLAYER_WALKABLE	".:bvosHrhD,zE"		// tiles the player can stand on
-#define GUARD_WALKABLE	"._or,z"			// tiles the guards can stand on
+#define PLAYER_WALKABLE	".:bvVosHrhD,zE"	// tiles the player can stand on
+#define GUARD_WALKABLE	"._oVr,z"			// tiles the guards can stand on
 
 LEVEL levels[LEVEL_COUNT] =
 {
@@ -57,19 +66,23 @@ LEVEL levels[LEVEL_COUNT] =
 		"#..................#",
 		"####################" }, 12, 8 },
 
+	// Dark ducts (v) and the guards' corridors (_) below them. To cross a corridor the duct runs right above it
+	// for a few tiles (V): the guards walk underneath. Each of those stretches has a grille (o): the player can
+	// crawl over it, but a guard's flashlight shines up through it. The way out is the ladder (H) at the far
+	// right - the player has to find it in the dark.
 	{ "Level 2 - The Utility Corridors",
-	  { "####################",
-		"#####_####_####_##H#",
-		"#####ovvvvovvvvovvv#",
-		"#####_#ss#_#ss#_##v#",
-		"#####_#ss#_#ss#_##v#",
-		"#####_##v#_##v#_##v#",
-		"#vvvvovvvvovvvvovvv#",
-		"#v###_####_####_####",
-		"#v###_####_####_####",
-		"#ss##_####_####_####",
-		"#ss##____________###",
-		"####################" }, 1, 10 },
+	  { "##############################",
+		"#######_##vvvvvV#######_######",
+		"####vvvV##v####V###vvvvV##vvH#",
+		"####v##o##v####o###v###o##v#v#",
+		"##v#v##Vvvv####Vvvvv###Vvvv#v#",
+		"##v#v##_##v####_###v###_##v#v#",
+		"##vvv##_vvvvvvvV###vvvvV##v#v#",
+		"####vvvV####v##o####v##o####v#",
+		"####v##o####v##Vvvvvv##Vvvvvv#",
+		"####v##Vvvvvv##_#v#####_####v#",
+		"#vvvv##_________________######",
+		"##############################" }, 1, 10, true },
 
 	{ "Level 3 - The Rooftop",
 	  { "========================================",
@@ -106,7 +119,7 @@ TILE_IMAGE tileImages[] =
 {
 	{ '#', "tile_wall.png" },	{ '.', "tile_floor.png" },		{ ':', "tile_floor.png" },
 	{ '|', "tile_bars.png" },	{ 'b', "tile_bed.png" },
-	{ 'S', "tile_scrapevent.png" },	{ 'v', "tile_vent.png" },	{ 'o', "tile_grille.png" },		{ 's', "tile_safe.png" },
+	{ 'S', "tile_scrapevent.png" },	{ 'v', "tile_vent.png" },	{ 'V', "tile_vent.png" },	{ 'o', "tile_grille.png" },		{ 's', "tile_safe.png" },
 	{ '_', "tile_corridor.png" },	{ 'H', "tile_ladder.png" },	{ 'r', "tile_roof.png" },		{ '=', "tile_parapet.png" },
 	{ 'c', "tile_chimney.png" },	{ 'L', "tile_searchlight.png" },	{ 'h', "tile_hatch.png" },	{ 'D', "tile_drainpipe.png" },
 	{ ',', "tile_grass.png" },	{ 'z', "tile_sand.png" },		{ '~', "tile_water.png" },		{ 'f', "tile_fence.png" },
@@ -147,13 +160,15 @@ void LoadCharacter(CSprite* pSprite, char* file)
 }
 
 CMyGame::CMyGame(void) :
-	m_player(0, 0, "char_prisoner.png", 0)
+	m_player(0, 0, "char_prisoner.png", 0),
+	m_corridorFloor(0, 0, "tile_corridor.png", 0)
 {
 	m_pCatcher = NULL;
 	m_pLevel = NULL;
 	m_mapWidth = m_mapHeight = 0;
 	m_scraping = false;
 	m_scrapeProgress = 0;
+	m_noise = 0;
 }
 
 CMyGame::~CMyGame(void)
@@ -216,6 +231,11 @@ CVector CMyGame::TileCentre(int col, int row)
 	return CVector(col * TILE_SIZE + TILE_SIZE / 2, (m_mapHeight - 1 - row) * TILE_SIZE + TILE_SIZE / 2);
 }
 
+CVector CMyGame::TileCentreAt(CVector pos)
+{
+	return CVector(floorf(pos.m_x / TILE_SIZE) * TILE_SIZE + TILE_SIZE / 2, floorf(pos.m_y / TILE_SIZE) * TILE_SIZE + TILE_SIZE / 2);
+}
+
 // GFC adds a scroll offset to everything it draws (sprites, lines and text). Moving the world left by the
 // camera's position makes the camera follow the player. A map smaller than the window is centred instead.
 void CMyGame::SetCamera(CGraphics* g)
@@ -230,6 +250,12 @@ void CMyGame::SetCamera(CGraphics* g)
 	};
 	g->SetScrollPos(CVector(scroll(m_mapWidth * TILE_SIZE, g->GetWidth(), m_player.GetPosition().m_x),
 							scroll(m_mapHeight * TILE_SIZE, g->GetHeight(), m_player.GetPosition().m_y)));
+}
+
+// in window coordinates (y up, like everything in GFC): 130 x 28 pixels, 8 pixels from the corner
+CRectangle CMyGame::SkipButton()
+{
+	return CRectangle(GetWidth() - 138, GetHeight() - 36, 130, 28);
 }
 
 
@@ -415,13 +441,15 @@ int CMyGame::NodeAt(CVector pos)
 	return m_nodeAt[y][x];
 }
 
-// The "closest node" search from the waypointing workshop
-int CMyGame::NearestNode(CVector pos)
+// The "closest node" search from the waypointing workshop - only nodes on the tile symbols listed count
+// (for example "o" finds the nearest grille)
+int CMyGame::NearestNode(CVector pos, char* symbols)
 {
 	int nearest = -1;
 	for (unsigned i = 0; i < m_graph.size(); i++)
-		if (nearest < 0 || Distance(m_graph[i].pos, pos) < Distance(m_graph[nearest].pos, pos))
-			nearest = i;
+		if (strchr(symbols, TileUnder(m_graph[i].pos)))
+			if (nearest < 0 || Distance(m_graph[i].pos, pos) < Distance(m_graph[nearest].pos, pos))
+				nearest = i;
 	return nearest;
 }
 
@@ -460,13 +488,49 @@ void CMyGame::FollowPath(CGuard* pGuard, float speed)
 
 
 /////////////////////////////////////////////////////
+// Guard perception (level 2): the flashlight
+
+// Line of sight on a tile map: test points along the line, a small step apart. Light only passes along
+// the corridors (also where they run under the ducts), so any other tile on the way blocks it.
+bool CMyGame::LineOfSight(CVector from, CVector to)
+{
+	int steps = (int)(Distance(from, to) / 8) + 1;
+	for (int i = 1; i < steps; i++)
+		if (!strchr(GUARD_WALKABLE, TileUnder(from + (to - from) * ((float)i / steps))))
+			return false;
+	return true;
+}
+
+// The flashlight beam is a vision cone: a point is lit if it is close enough, no more than FLASHLIGHT_ANGLE
+// away from the direction the guard faces, and there is no wall in between (line of sight).
+// The spot right above the guard is always lit - he shines the light up through the grille he stands under.
+bool CMyGame::InFlashlight(CGuard* pGuard, CVector pos)
+{
+	CVector toPos = pos - pGuard->GetPosition();
+	float distance = toPos.Length();
+	if (distance < TILE_SIZE / 2)
+		return true;
+	if (distance > FLASHLIGHT_RANGE)
+		return false;
+
+	// the dot product of two unit vectors is the cosine of the angle between them
+	float cosAngle = Dot(Normalise(toPos), pGuard->GetNormalisedVelocity());	// the velocity's direction is the way he faces
+	if (cosAngle < cos(FLASHLIGHT_ANGLE * M_PI / 180))
+		return false;
+
+	return LineOfSight(pGuard->GetPosition(), pos);
+}
+
+
+/////////////////////////////////////////////////////
 // Guard AI: a finite state machine
 //
-//   PATROL --hears scraping--> INVESTIGATE --player still scraping while he looks--> ALARM (caught)
-//      ^                             |
-//      |                   looked for 3 s, nothing
-//      |                             v
-//      +----back on his route---- RETURN --hears scraping again--> INVESTIGATE
+//   PATROL --hears a noise--> INVESTIGATE --catches the player--> ALARM (caught)
+//      ^                           |          (level 1: still scraping while he looks;
+//      |                 looked for 3 s,       level 2: at the grille he checks, in his light)
+//      |                 nothing found
+//      |                           v
+//      +---back on his route---- RETURN --hears a noise again--> INVESTIGATE
 
 void CMyGame::AddGuard(vector<CVector> route)
 {
@@ -481,10 +545,26 @@ void CMyGame::AddGuard(vector<CVector> route)
 }
 
 // Hearing (agent perception): a noise is heard within a radius. Sound goes through walls and bars,
-// so a distance check is enough - and the guard only hears it while the player is actually scraping.
+// so a distance check is enough. m_noise is how far the player's noise carries right now - 0 when he is silent.
 bool CMyGame::CanHear(CGuard* pGuard)
 {
-	return m_scraping && Distance(pGuard->GetPosition(), m_player.GetPosition()) < NOISE_RADIUS;
+	return Distance(pGuard->GetPosition(), m_player.GetPosition()) < m_noise;
+}
+
+// The place a guard checks in the ducts (level 2): the grille he went to, and the duct tiles right next to it
+// (one tile away, not diagonally - the diagonal is 1.4 tiles away)
+bool CMyGame::IsBeingChecked(CGuard* pGuard, CVector tilePos)
+{
+	return pGuard->state == INVESTIGATE && TileUnder(pGuard->checkPos) == 'o'
+		&& strchr("vVo", TileUnder(tilePos)) && Distance(tilePos, pGuard->checkPos) < 1.2f * TILE_SIZE;
+}
+
+// Sight (agent perception, level 2): only an alerted guard looks up into the ducts - the one checking a grille.
+// Once his flashlight reaches that grille, he sees the player on it or right next to it. Patrolling guards
+// never see the player, and nor does anyone looking at the rest of the duct.
+bool CMyGame::CanSee(CGuard* pGuard)
+{
+	return IsBeingChecked(pGuard, TileCentreAt(m_player.GetPosition())) && InFlashlight(pGuard, pGuard->checkPos);
 }
 
 // Entry actions: run ONCE, when the guard enters a new state.
@@ -499,11 +579,13 @@ void CMyGame::ChangeState(CGuard* pGuard, GUARD_STATE newState)
 
 	case INVESTIGATE:
 	{
-		// A* to the place nearest to the noise that a guard can reach (the corridor in front of the cell)
+		// A* to the place to check: for a noise in the ducts, the grille nearest to it (he will shine his flashlight
+		// up through it); otherwise the place nearest to the noise that a guard can reach (level 1: in front of the cell)
 		pGuard->noisePos = m_player.GetPosition();
-		int spot = NearestNode(pGuard->noisePos);
-		if (spot >= 0)
-			PlanPath(pGuard, m_graph[spot].pos);
+		bool inDucts = strchr(CRAWL_TILES, TileUnder(pGuard->noisePos)) != NULL;
+		int spot = NearestNode(pGuard->noisePos, inDucts ? "o" : GUARD_WALKABLE);
+		pGuard->checkPos = spot >= 0 ? m_graph[spot].pos : pGuard->GetPosition();
+		PlanPath(pGuard, pGuard->checkPos);
 		pGuard->lookTimer = LOOK_TIME;
 		break;
 	}
@@ -542,22 +624,25 @@ void CMyGame::UpdateGuard(CGuard* pGuard, float dt)
 		break;
 
 	case INVESTIGATE:
-		if (!pGuard->path.empty())
-			FollowPath(pGuard, INVESTIGATE_SPEED);			// action: hurry to the cell
+	{
+		bool arrived = pGuard->path.empty();
+		if (!arrived)
+			FollowPath(pGuard, INVESTIGATE_SPEED);			// action: hurry to the place to check
 		else
 		{
-			// action: stand still, look towards the noise and count down
+			// action: stand still, look (and shine the flashlight) towards the noise and count down
 			pGuard->SetNormalisedVelocity(pGuard->noisePos - pGuard->GetPosition());
 			pGuard->SetSpeed(0);
 			pGuard->lookTimer -= dt;
-
-			// transitions - only while he is looking
-			if (m_scraping)
-				ChangeState(pGuard, ALARM);
-			else if (pGuard->lookTimer <= 0)
-				ChangeState(pGuard, RETURN);
 		}
+
+		// transitions: seen at the grille he checks (level 2), or caught scraping while he looks (level 1); or nothing found
+		if (CanSee(pGuard) || (arrived && m_scraping))
+			ChangeState(pGuard, ALARM);
+		else if (arrived && pGuard->lookTimer <= 0)
+			ChangeState(pGuard, RETURN);
 		break;
+	}
 
 	case RETURN:
 		// action
@@ -589,6 +674,7 @@ void CMyGame::OnUpdate()
 	// It makes noise. Progress grows by dt / SCRAPE_TIME per frame, so it reaches 1 after SCRAPE_TIME seconds.
 	bool atVent = TileUnder(m_player.GetPosition() + CVector(0, TILE_SIZE)) == 'S';
 	m_scraping = atVent && IsKeyDown(SDLK_e);
+	m_noise = m_scraping ? SCRAPE_NOISE : 0;
 	if (m_scraping)
 	{
 		m_scrapeProgress += dt / SCRAPE_TIME;
@@ -611,7 +697,8 @@ void CMyGame::OnUpdate()
 		// Movement mode: crawling inside the ventilation ducts, running while Shift is held, otherwise walking
 		char* mode = "walk";
 		float speed = SPEED_PLAYER;
-		if (strchr(CRAWL_TILES, TileUnder(m_player.GetPosition())))
+		bool crawling = strchr(CRAWL_TILES, TileUnder(m_player.GetPosition())) != NULL;
+		if (crawling)
 		{
 			mode = "crawl";
 			speed = SPEED_CRAWL;
@@ -625,6 +712,8 @@ void CMyGame::OnUpdate()
 		m_player.SetVelocity(Normalise(dir) * speed);	// normalised, so diagonal movement is not faster
 		UpdateAnimation(&m_player, mode);
 		MoveWithCollision(&m_player, PLAYER_WALKABLE);
+		if (crawling && dir.Length() > 0)
+			m_noise = CRAWL_NOISE;						// crawling through the metal ducts makes noise; keeping still does not
 	}
 
 	// Level exits: the ladder (to the roof) and the drainpipe (to the yard) lead to the next level; the raft wins the game.
@@ -647,19 +736,111 @@ void CMyGame::OnUpdate()
 	}
 }
 
+// The flashlight beam: a cone (a slice of a circle) in the direction the guard faces, and a small pool
+// of light around him - the light he shines up through a grille he stands under
+void CMyGame::DrawFlashlight(CGraphics* g, CGuard* pGuard)
+{
+	CColor light(255, 225, 140, 80);
+	CVector facing = pGuard->GetNormalisedVelocity();
+	if (facing.Length() > 0)
+	{
+		// GFC measures the angles of a pie like a compass: 0 is up, 90 is right (+ 360 keeps them positive)
+		int angle = (int)(atan2(facing.m_x, facing.m_y) * 180 / M_PI) + 360;
+		g->FillPie(pGuard->GetPosition(), FLASHLIGHT_RANGE, angle - FLASHLIGHT_ANGLE, angle + FLASHLIGHT_ANGLE, light);
+	}
+	g->FillCircle(pGuard->GetPosition(), TILE_SIZE / 2, light);
+}
+
+// Dark levels are drawn in two layers, like the real building. Below: the corridor floors, dimly lit, with the
+// guards and their flashlights. On top: the ducts and walls - a guard under a duct is hidden, and so is the part
+// of his beam that falls on a wall. Up there the player sees only near himself; a grille is also seen when a
+// flashlight shines on it from below, and through its slots the light and the guard show. The place a guard
+// is checking is lit brightly and marked with a warning sign, so the player knows where not to be.
+// (A see-through rectangle needs FillRect with a corner radius of 1: without one it ignores the transparency,
+// and with 0 it only draws the outline.)
+void CMyGame::DrawDarkLevel(CGraphics* g)
+{
+	CColor dim(0, 0, 0, 110), dimmer(0, 0, 0, 170);
+	auto seen = [this](CVector pos) { return Distance(pos, m_player.GetPosition()) < SIGHT_RADIUS; };
+
+	// below: the corridor floors (a little brighter near the player), the flashlights and the guards
+	for (CSprite* pTile : m_tiles)
+	{
+		CVector pos = pTile->GetPosition();
+		if (!strchr(GUARD_WALKABLE, TileUnder(pos)))
+			continue;
+		m_corridorFloor.SetPosition(pos);
+		m_corridorFloor.Draw(g);
+		g->FillRect(CRectangle(pos.m_x - TILE_SIZE / 2, pos.m_y - TILE_SIZE / 2, TILE_SIZE - 1, TILE_SIZE - 1), seen(pos) ? dim : dimmer, 1);
+	}
+	for (CGuard* pGuard : m_guards)
+		DrawFlashlight(g, pGuard);
+	for (CGuard* pGuard : m_guards)
+		pGuard->Draw(g);
+
+	// on top: the ducts and walls
+	for (CSprite* pTile : m_tiles)
+	{
+		CVector pos = pTile->GetPosition();
+		char tile = TileUnder(pos);
+		if (tile == '_')
+			continue;			// an open corridor: nothing above it
+
+		bool lit = false, checked = false;
+		for (CGuard* pGuard : m_guards)
+		{
+			if (tile == 'o' && InFlashlight(pGuard, pos))
+				lit = true;
+			if (IsBeingChecked(pGuard, pos))
+				checked = true;
+		}
+
+		if (checked)
+		{
+			pTile->Draw(g);		// the place a guard is checking: brightly lit, as a warning
+			g->FillRect(CRectangle(pos.m_x - TILE_SIZE / 2, pos.m_y - TILE_SIZE / 2, TILE_SIZE - 1, TILE_SIZE - 1), CColor(255, 160, 40, 110), 1);
+		}
+		else if (lit)
+			pTile->Draw(g);		// a grille lit from below
+		else if (seen(pos))
+		{
+			pTile->Draw(g);
+			g->FillRect(CRectangle(pos.m_x - TILE_SIZE / 2, pos.m_y - TILE_SIZE / 2, TILE_SIZE - 1, TILE_SIZE - 1), dim, 1);
+		}
+		else if (tile != 'o')
+			g->FillRect(CRectangle(pos.m_x - TILE_SIZE / 2, pos.m_y - TILE_SIZE / 2, TILE_SIZE, TILE_SIZE), CColor::Black());	// the dark
+	}
+
+	// a warning sign on every grille a guard is checking
+	for (CGuard* pGuard : m_guards)
+		if (IsBeingChecked(pGuard, pGuard->checkPos))
+		{
+			CVector c = pGuard->checkPos;
+			g->FillTriangle(c + CVector(-18, -14), c + CVector(18, -14), c + CVector(0, 18), CColor(255, 210, 0));
+			g->DrawTriangle(c + CVector(-18, -14), c + CVector(18, -14), c + CVector(0, 18), CColor::Black());
+			*g << font(20) << color(CColor::Black()) << center << xy(c.m_x, c.m_y - 12) << "!" << left << flush;
+		}
+}
+
 void CMyGame::OnDraw(CGraphics* g)
 {
 	// the world, seen through the camera
 	SetCamera(g);
-	m_tiles.for_each(&CSprite::Draw, g);
-	if (m_scraping)
-		g->DrawCircle(m_player.GetPosition(), NOISE_RADIUS, CColor(230, 120, 40));		// how far the scraping can be heard
+	if (m_pLevel && m_pLevel->dark)
+		DrawDarkLevel(g);		// draws the guards, too (under the ducts)
+	else
+	{
+		m_tiles.for_each(&CSprite::Draw, g);
+		for (CGuard* pGuard : m_guards)
+			pGuard->Draw(g);
+	}
+	if (m_noise > 0)
+		g->DrawCircle(m_player.GetPosition(), m_noise, CColor(230, 120, 40));		// how far the noise can be heard
 	m_player.Draw(g);
+
+	// "?" above a guard checking a noise, "!" when he has caught the player
 	for (CGuard* pGuard : m_guards)
 	{
-		pGuard->Draw(g);
-
-		// "?" above a guard checking a noise, "!" when he has caught the player
 		if (pGuard->state == INVESTIGATE || pGuard->state == ALARM)
 		{
 			CVector above = pGuard->GetPosition() + CVector(-6, 44);
@@ -675,12 +856,20 @@ void CMyGame::OnDraw(CGraphics* g)
 	if (m_pLevel)
 		*g << font(20) << color(CColor::White()) << top << left << m_pLevel->name << endl;
 
-	// level 1: how far the vent is scraped open
+	// what to do in this level
 	if (GetLevel() == 1)
-	{
 		*g << font(18) << color(CColor::White()) << "Vent: " << (int)(m_scrapeProgress * 100) << " %   (hold E below the vent to scrape)" << endl;
-		if (m_scraping)
-			*g << color(CColor(255, 160, 60)) << "Scraping... the guards can hear you!" << endl;
+	if (GetLevel() == 2)
+		*g << font(18) << color(CColor::White()) << "Find the way out in the dark. A guard who hears you checks the nearest grille - keep off it and the tiles next to it!" << endl;
+	if (m_noise > 0)
+		*g << font(18) << color(CColor(255, 160, 60)) << (m_scraping ? "Scraping" : "Crawling") << "... the guards can hear you!" << endl;
+
+	// the "skip level" button (for testing: click it to go straight on to the next level)
+	if (IsGameMode() && GetLevel() < LEVEL_COUNT)
+	{
+		g->FillRect(SkipButton(), CColor(50, 55, 65, 220), 6);
+		g->DrawRect(SkipButton(), CColor::White(), 6);
+		*g << font(16) << color(CColor::White()) << center << xy(SkipButton().GetCenterX(), SkipButton().Bottom() + 8) << "Skip level  >" << left << flush;
 	}
 
 	if (m_pCatcher)
@@ -745,6 +934,7 @@ void CMyGame::OnStartLevel(Sint16 nLevel)
 	m_player.SetAnimation("idleD");
 	m_scraping = false;
 	m_scrapeProgress = 0;
+	m_noise = 0;
 
 	// guards of this level, each with his patrol route (tile column, row from the top - like the map)
 	for (CGuard* pGuard : m_guards)
@@ -757,6 +947,13 @@ void CMyGame::OnStartLevel(Sint16 nLevel)
 		AddGuard({ TileCentre(18, 4), TileCentre(1, 4) });												// up and down the corridor in front of the cells
 		AddGuard({ TileCentre(10, 9), TileCentre(10, 4), TileCentre(1, 4), TileCentre(1, 9) });		// round the lower left block
 		AddGuard({ TileCentre(10, 10), TileCentre(10, 2), TileCentre(10, 4), TileCentre(18, 4), TileCentre(18, 10) });	// a look into the alcove, then round the lower right block
+	}
+	if (nLevel == 2)
+	{
+		AddGuard({ TileCentre(7, 1), TileCentre(7, 10) });			// up and down the first corridor
+		AddGuard({ TileCentre(15, 10), TileCentre(15, 1) });		// the second
+		AddGuard({ TileCentre(23, 1), TileCentre(23, 10) });		// the third
+		AddGuard({ TileCentre(23, 10), TileCentre(7, 10) });		// along the bottom corridor that joins them
 	}
 }
 
@@ -799,7 +996,9 @@ void CMyGame::OnMouseMove(Uint16 x,Uint16 y,Sint16 relx,Sint16 rely,bool bLeft,b
 
 void CMyGame::OnLButtonDown(Uint16 x, Uint16 y)
 {
-	CVector v(x, y);	// destination
+	// the "skip level" button (for testing)
+	if (IsGameMode() && GetLevel() < LEVEL_COUNT && SkipButton().Contains(x, y))
+		NewLevel();
 }
 
 void CMyGame::OnLButtonUp(Uint16 x,Uint16 y)

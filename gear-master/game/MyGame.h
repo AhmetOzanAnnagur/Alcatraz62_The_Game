@@ -11,6 +11,7 @@ struct LEVEL
 	char* name;					// shown at the top of the screen
 	char* map[MAP_MAX_H];		// one character per 64 x 64 tile (see the legend in MyGame.cpp); unused rows stay NULL
 	int startX, startY;			// player start tile: column, and row counted from the top
+	bool dark;					// a dark level: the player sees only what is near him or in a guard's flashlight
 };
 
 // Navigation graph, as in the pathfinding lectures: one node in the centre of every floor tile
@@ -41,6 +42,7 @@ public:
 	int routeIndex = 0;			// the waypoint he is walking to
 	list<CVector> path;			// A* path (tile centres) when he leaves the route; empty = arrived
 	CVector noisePos;			// where the noise he is investigating came from
+	CVector checkPos;			// the place he goes to check (level 2: the grille nearest to the noise)
 	float lookTimer = 0;		// seconds of looking left (INVESTIGATE)
 
 	CGuard() : CSprite(0, 0, "char_guard.png", 0) { }
@@ -49,13 +51,15 @@ public:
 class CMyGame : public CGame
 {
 	CSprite m_player;				// Player
-	bool m_scraping;				// the player is scraping the vent right now (this makes noise)
+	bool m_scraping;				// the player is scraping the vent right now (level 1)
 	float m_scrapeProgress;			// 0 to 1; at 1 the vent is open
+	float m_noise;					// how far the player's noise can be heard right now (0 = silent): scraping is loud, crawling quieter
 
 	vector<CGuard*> m_guards;		// Guards of the current level
 	CGuard* m_pCatcher;				// The guard who caught the player (NULL if nobody has)
 
 	CSpriteList m_tiles;			// Tiles of the current level (one sprite per tile, for drawing)
+	CSprite m_corridorFloor;		// the corridor floor, drawn under the ducts in dark levels
 	LEVEL* m_pLevel;				// The current level
 	int m_mapWidth, m_mapHeight;	// Size of the current level's map, in tiles
 
@@ -66,7 +70,11 @@ class CMyGame : public CGame
 	char TileAt(int x, int y);		// map symbol at tile (x, y), y counted up from the bottom; '#' outside the map
 	char TileUnder(CVector pos);	// map symbol of the tile containing the point pos
 	CVector TileCentre(int col, int row);	// centre of a map tile given as column and row counted from the top (like the map strings)
+	CVector TileCentreAt(CVector pos);		// centre of the tile containing the point pos
 	void SetCamera(CGraphics* g);	// scrolls the view to follow the player (or centres a map smaller than the window)
+	CRectangle SkipButton();		// the "skip level" button in the top right corner of the window (for testing)
+	void DrawDarkLevel(CGraphics* g);		// dark levels: the corridors with the guards and their light below, the ducts on top
+	void DrawFlashlight(CGraphics* g, CGuard* pGuard);	// the guard's flashlight: a cone of light
 
 	// Movement helpers (used by the player and the guards)
 	bool IsBlocked(CVector pos, char* walkable);					// true if a character at pos would overlap a tile not listed in walkable
@@ -76,13 +84,19 @@ class CMyGame : public CGame
 	// Pathfinding helpers (used by the guards)
 	void CreateGraph();									// builds m_graph and m_nodeAt from the tile layout
 	int NodeAt(CVector pos);							// graph node of the tile at pos (-1 if none)
-	int NearestNode(CVector pos);						// graph node closest to pos (-1 if the graph is empty)
+	int NearestNode(CVector pos, char* symbols);		// graph node closest to pos, on one of the tile symbols listed (-1 if none)
 	void PlanPath(CGuard* pGuard, CVector place);		// runs A* from the guard's tile to the tile at place and stores the path
 	void FollowPath(CGuard* pGuard, float speed);		// walks along the stored path; stops when it is used up
 
-	// Guard AI: a finite state machine (level 1 adds hearing)
+	// Guard perception (level 2): the flashlight
+	bool LineOfSight(CVector from, CVector to);					// no wall between the two points
+	bool InFlashlight(CGuard* pGuard, CVector pos);				// the point is inside the guard's flashlight beam (a vision cone)
+
+	// Guard AI: a finite state machine (level 1 adds hearing, level 2 adds sight)
 	void AddGuard(vector<CVector> route);						// creates a guard that patrols the route
-	bool CanHear(CGuard* pGuard);								// the player is scraping within NOISE_RADIUS
+	bool CanHear(CGuard* pGuard);								// the player's noise reaches the guard
+	bool IsBeingChecked(CGuard* pGuard, CVector tilePos);		// the tile is the grille the guard is checking, or a duct tile next to it
+	bool CanSee(CGuard* pGuard);								// the guard's light reaches the grille he checks, and the player is there
 	void ChangeState(CGuard* pGuard, GUARD_STATE newState);		// entry actions - run ONCE when the state changes
 	void UpdateGuard(CGuard* pGuard, float dt);					// actions and transitions - run EVERY frame
 
