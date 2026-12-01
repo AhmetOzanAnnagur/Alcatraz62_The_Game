@@ -48,6 +48,19 @@ public:
 	CGuard() : CSprite(0, 0, "char_guard.png", 0) { }
 };
 
+// A searchlight on the roof (level 3): a finite state machine, too
+enum LIGHT_STATE { SWEEP, TRACK, SEARCH };
+
+struct SEARCHLIGHT
+{
+	CVector pos;				// the lamp: centre of its tile
+	float angle;				// where the beam points, in degrees - like a compass: 0 is up, 90 is right
+	float sweepSpeed;			// degrees per second while sweeping round (negative: anticlockwise)
+	LIGHT_STATE state;
+	CVector lastSeen;			// where it last saw the player
+	float searchTimer;			// seconds of searching left (SEARCH)
+};
+
 class CMyGame : public CGame
 {
 	CSprite m_player;				// Player
@@ -57,6 +70,10 @@ class CMyGame : public CGame
 
 	vector<CGuard*> m_guards;		// Guards of the current level
 	CGuard* m_pCatcher;				// The guard who caught the player (NULL if nobody has)
+	bool m_caught;					// the player has been caught (by a guard or a searchlight)
+
+	vector<SEARCHLIGHT> m_lights;	// Searchlights of the current level
+	float m_timeInLight;			// seconds the player has been in a searchlight's beam without a break
 
 	CSpriteList m_tiles;			// Tiles of the current level (one sprite per tile, for drawing)
 	CSprite m_corridorFloor;		// the corridor floor, drawn under the ducts in dark levels
@@ -89,7 +106,7 @@ class CMyGame : public CGame
 	void FollowPath(CGuard* pGuard, float speed);		// walks along the stored path; stops when it is used up
 
 	// Guard perception (level 2): the flashlight
-	bool LineOfSight(CVector from, CVector to);					// no wall between the two points
+	bool LineOfSight(CVector from, CVector to, char* clear);	// all the tiles between the two points are listed in clear
 	bool InFlashlight(CGuard* pGuard, CVector pos);				// the point is inside the guard's flashlight beam (a vision cone)
 
 	// Guard AI: a finite state machine (level 1 adds hearing, level 2 adds sight)
@@ -99,6 +116,13 @@ class CMyGame : public CGame
 	bool CanSee(CGuard* pGuard);								// the guard's light reaches the grille he checks, and the player is there
 	void ChangeState(CGuard* pGuard, GUARD_STATE newState);		// entry actions - run ONCE when the state changes
 	void UpdateGuard(CGuard* pGuard, float dt);					// actions and transitions - run EVERY frame
+
+	// Searchlight AI (level 3): a vision cone that sweeps round, follows the player and searches for him
+	void AddSearchlight(int col, int row, float angle, float sweepSpeed);	// a searchlight on the tile (column, row from the top)
+	bool InBeam(SEARCHLIGHT& light, CVector pos);				// the point is in the beam: inside the cone, and no chimney in between
+	void TurnTowards(SEARCHLIGHT& light, CVector target, float dt);	// turns the beam towards the target, at most TRACK_TURN_SPEED
+	void UpdateSearchlight(SEARCHLIGHT& light, float dt);		// the state machine: actions and transitions, every frame
+	void DrawSearchlight(CGraphics* g, SEARCHLIGHT& light);	// the beam, with the shadows of the chimneys
 
 public:
 	CMyGame(void);

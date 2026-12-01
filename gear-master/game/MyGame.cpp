@@ -28,6 +28,15 @@
 #define FLASHLIGHT_RANGE	192		// how far the beam reaches (3 tiles)
 #define FLASHLIGHT_ANGLE	30		// half the width of the beam, in degrees
 
+// Level 3: searchlights on the roof at night
+#define SEARCHLIGHT_RANGE	448		// a searchlight's beam is long: 7 tiles
+#define SEARCHLIGHT_ANGLE	20		// half the width of the beam, in degrees
+#define TRACK_TURN_SPEED	60		// degrees per second a searchlight can turn to follow the player
+#define SEARCH_TIME			3.f		// seconds a searchlight searches around the place where it lost the player
+#define SEARCH_SWING		25		// degrees it swings to each side while searching
+#define CAUGHT_IN_LIGHT		2.f		// seconds in a beam (without a break) before the player is caught
+#define ROOF_OPEN			"rhLD="	// roof tiles the light passes over - the chimneys block it
+
 /////////////////////////////////////////////////////
 // Levels
 //
@@ -84,6 +93,8 @@ LEVEL levels[LEVEL_COUNT] =
 		"#vvvv##_________________######",
 		"##############################" }, 1, 10, true },
 
+	// Night on the roof: searchlights (L) sweep round, and the chimneys (c) are the only cover. From the hatch (h)
+	// the player has to reach the drainpipe (D) at the far right.
 	{ "Level 3 - The Rooftop",
 	  { "========================================",
 		"=rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr=",
@@ -92,7 +103,7 @@ LEVEL levels[LEVEL_COUNT] =
 		"=rrccrrrrrrrrccrrrrrrrcrrrrrrrrrccrrrrr=",
 		"=rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrD=",
 		"=rrrrrrrccrrrrrrrrrccrrrrrrrrcrrrrrrrrr=",
-		"=rrrrrrrccrrrrLrrrrccrrrrrrrrcrrrrLrrrr=",
+		"=rrrrrrrccrrrrLrrrrccrrrLrrrrcrrrrLrrrr=",
 		"=rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr=",
 		"=rcrrrrrrrrrrrrrccrrrrrrrrcrrrrrrrrccrr=",
 		"=rhrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr=",
@@ -164,6 +175,8 @@ CMyGame::CMyGame(void) :
 	m_corridorFloor(0, 0, "tile_corridor.png", 0)
 {
 	m_pCatcher = NULL;
+	m_caught = false;
+	m_timeInLight = 0;
 	m_pLevel = NULL;
 	m_mapWidth = m_mapHeight = 0;
 	m_scraping = false;
@@ -474,6 +487,10 @@ void MoveTowards(CSprite* pSprite, CVector target, float speed)
 	pSprite->SetVelocity(Normalise(target - pSprite->GetPosition()) * speed);
 }
 
+// Angles in degrees, measured like a compass: 0 is up, 90 is right (GFC measures the angles of a pie the same way)
+CVector Direction(float angle)		{ return CVector(sin(angle * M_PI / 180), cos(angle * M_PI / 180)); }
+float AngleOf(CVector v)			{ return atan2(v.m_x, v.m_y) * 180 / M_PI; }
+
 // Waypointing: drop the points already reached, then seek the next one. An empty path means "arrived".
 void CMyGame::FollowPath(CGuard* pGuard, float speed)
 {
@@ -490,13 +507,14 @@ void CMyGame::FollowPath(CGuard* pGuard, float speed)
 /////////////////////////////////////////////////////
 // Guard perception (level 2): the flashlight
 
-// Line of sight on a tile map: test points along the line, a small step apart. Light only passes along
-// the corridors (also where they run under the ducts), so any other tile on the way blocks it.
-bool CMyGame::LineOfSight(CVector from, CVector to)
+// Line of sight on a tile map: test points along the line, a small step apart. Any tile on the way that is not
+// listed in clear blocks it. (In the ducts the light passes only along the corridors - also where they run
+// under the ducts; on the roof it passes over everything but the chimneys.)
+bool CMyGame::LineOfSight(CVector from, CVector to, char* clear)
 {
 	int steps = (int)(Distance(from, to) / 8) + 1;
 	for (int i = 1; i < steps; i++)
-		if (!strchr(GUARD_WALKABLE, TileUnder(from + (to - from) * ((float)i / steps))))
+		if (!strchr(clear, TileUnder(from + (to - from) * ((float)i / steps))))
 			return false;
 	return true;
 }
@@ -518,7 +536,7 @@ bool CMyGame::InFlashlight(CGuard* pGuard, CVector pos)
 	if (cosAngle < cos(FLASHLIGHT_ANGLE * M_PI / 180))
 		return false;
 
-	return LineOfSight(pGuard->GetPosition(), pos);
+	return LineOfSight(pGuard->GetPosition(), pos, GUARD_WALKABLE);
 }
 
 
@@ -601,6 +619,7 @@ void CMyGame::ChangeState(CGuard* pGuard, GUARD_STATE newState)
 		// caught in the act
 		pGuard->SetSpeed(0);
 		m_pCatcher = pGuard;
+		m_caught = true;
 		GameOver();
 		break;
 	}
@@ -658,6 +677,87 @@ void CMyGame::UpdateGuard(CGuard* pGuard, float dt)
 	case ALARM:
 		break;		// the game is over
 	}
+}
+
+
+/////////////////////////////////////////////////////
+// Searchlight AI (level 3): another finite state machine
+//
+//   SWEEP --sees the player--> TRACK --loses him--> SEARCH --nothing for 3 s--> SWEEP
+//                                ^                    |
+//                                +--sees him again----+
+//
+// Whatever the state, the player is caught after CAUGHT_IN_LIGHT seconds in a beam (see OnUpdate).
+
+void CMyGame::AddSearchlight(int col, int row, float angle, float sweepSpeed)
+{
+	SEARCHLIGHT light;
+	light.pos = TileCentre(col, row);
+	light.angle = angle;
+	light.sweepSpeed = sweepSpeed;
+	light.state = SWEEP;
+	light.searchTimer = 0;
+	m_lights.push_back(light);
+}
+
+// Sight: the beam is a vision cone, like a guard's flashlight but much longer - and the chimneys block it
+bool CMyGame::InBeam(SEARCHLIGHT& light, CVector pos)
+{
+	CVector toPos = pos - light.pos;
+	if (toPos.Length() > SEARCHLIGHT_RANGE)
+		return false;
+	if (Dot(Normalise(toPos), Direction(light.angle)) < cos(SEARCHLIGHT_ANGLE * M_PI / 180))
+		return false;
+	return LineOfSight(light.pos, pos, ROOF_OPEN);
+}
+
+// Seek, but for an angle: turn the shorter way round towards the target - no faster than TRACK_TURN_SPEED,
+// so a running player can get away
+void CMyGame::TurnTowards(SEARCHLIGHT& light, CVector target, float dt)
+{
+	float difference = AngleOf(target - light.pos) - light.angle;
+	while (difference > 180) difference -= 360;
+	while (difference < -180) difference += 360;
+	float maxTurn = TRACK_TURN_SPEED * dt;
+	light.angle += max(-maxTurn, min(difference, maxTurn));
+}
+
+// Actions and transitions, every frame
+void CMyGame::UpdateSearchlight(SEARCHLIGHT& light, float dt)
+{
+	bool seesPlayer = InBeam(light, m_player.GetPosition());
+	switch (light.state)
+	{
+	case SWEEP:
+		light.angle += light.sweepSpeed * dt;			// action: keep turning round
+		if (seesPlayer)
+			light.state = TRACK;
+		break;
+
+	case TRACK:
+		light.lastSeen = m_player.GetPosition();		// action: follow the player
+		TurnTowards(light, light.lastSeen, dt);
+		if (!seesPlayer)
+		{
+			light.state = SEARCH;
+			light.searchTimer = SEARCH_TIME;
+		}
+		break;
+
+	case SEARCH:
+	{
+		// action: swing the beam to and fro around the place where the player was last seen
+		light.searchTimer -= dt;
+		float swing = SEARCH_SWING * sin((SEARCH_TIME - light.searchTimer) * 2);
+		light.angle = AngleOf(light.lastSeen - light.pos) + swing;
+		if (seesPlayer)
+			light.state = TRACK;
+		else if (light.searchTimer <= 0)
+			light.state = SWEEP;
+		break;
+	}
+	}
+	light.angle = fmod(light.angle + 360, 360);		// keep the angle between 0 and 360
 }
 
 
@@ -734,6 +834,21 @@ void CMyGame::OnUpdate()
 		UpdateAnimation(pGuard, pGuard->state == INVESTIGATE ? "run" : "walk");
 		MoveWithCollision(pGuard, GUARD_WALKABLE);
 	}
+
+	// Searchlights: their state machines, and how long the player has been in the light without a break
+	bool inLight = false;
+	for (SEARCHLIGHT& light : m_lights)
+	{
+		UpdateSearchlight(light, dt);
+		if (InBeam(light, m_player.GetPosition()))
+			inLight = true;
+	}
+	m_timeInLight = inLight ? m_timeInLight + dt : 0;
+	if (m_timeInLight >= CAUGHT_IN_LIGHT)
+	{
+		m_caught = true;
+		GameOver();
+	}
 }
 
 // The flashlight beam: a cone (a slice of a circle) in the direction the guard faces, and a small pool
@@ -744,11 +859,31 @@ void CMyGame::DrawFlashlight(CGraphics* g, CGuard* pGuard)
 	CVector facing = pGuard->GetNormalisedVelocity();
 	if (facing.Length() > 0)
 	{
-		// GFC measures the angles of a pie like a compass: 0 is up, 90 is right (+ 360 keeps them positive)
-		int angle = (int)(atan2(facing.m_x, facing.m_y) * 180 / M_PI) + 360;
+		int angle = (int)AngleOf(facing) + 360;		// + 360 keeps the pie's angles positive
 		g->FillPie(pGuard->GetPosition(), FLASHLIGHT_RANGE, angle - FLASHLIGHT_ANGLE, angle + FLASHLIGHT_ANGLE, light);
 	}
 	g->FillCircle(pGuard->GetPosition(), TILE_SIZE / 2, light);
+}
+
+// A searchlight's beam: rays spread across the cone, each stopping at the first chimney it meets - so the
+// chimneys cast shadows. The lamp and the ends of the rays make a polygon, filled with see-through light.
+// Its colour shows the searchlight's state: white while sweeping, red while tracking, orange while searching.
+void CMyGame::DrawSearchlight(CGraphics* g, SEARCHLIGHT& light)
+{
+	const int RAYS = 30;
+	CVectorI points[RAYS + 2];
+	points[0] = light.pos;
+	for (int i = 0; i <= RAYS; i++)
+	{
+		CVector direction = Direction(light.angle - SEARCHLIGHT_ANGLE + 2.f * SEARCHLIGHT_ANGLE * i / RAYS);
+		float length = 0;
+		while (length < SEARCHLIGHT_RANGE && strchr(ROOF_OPEN, TileUnder(light.pos + direction * (length + 8))))
+			length += 8;
+		points[i + 1] = light.pos + direction * length;
+	}
+	CColor color = light.state == SWEEP ? CColor(255, 250, 200, 110) : light.state == TRACK ? CColor(255, 80, 60, 130) : CColor(255, 170, 50, 120);
+	g->FillPolygon(points, RAYS + 2, color);
+	g->FillCircle(light.pos, 12, CColor(255, 250, 220));		// the lamp
 }
 
 // Dark levels are drawn in two layers, like the real building. Below: the corridor floors, dimly lit, with the
@@ -834,6 +969,13 @@ void CMyGame::OnDraw(CGraphics* g)
 		for (CGuard* pGuard : m_guards)
 			pGuard->Draw(g);
 	}
+	if (!m_lights.empty())
+	{
+		// night on the roof: everything is dark blue, except where a searchlight shines
+		g->FillRect(CRectangle(0, 0, m_mapWidth * TILE_SIZE - 1, m_mapHeight * TILE_SIZE - 1), CColor(0, 0, 25, 170), 1);
+		for (SEARCHLIGHT& light : m_lights)
+			DrawSearchlight(g, light);
+	}
 	if (m_noise > 0)
 		g->DrawCircle(m_player.GetPosition(), m_noise, CColor(230, 120, 40));		// how far the noise can be heard
 	m_player.Draw(g);
@@ -861,8 +1003,12 @@ void CMyGame::OnDraw(CGraphics* g)
 		*g << font(18) << color(CColor::White()) << "Vent: " << (int)(m_scrapeProgress * 100) << " %   (hold E below the vent to scrape)" << endl;
 	if (GetLevel() == 2)
 		*g << font(18) << color(CColor::White()) << "Find the way out in the dark. A guard who hears you checks the nearest grille - keep off it and the tiles next to it!" << endl;
+	if (GetLevel() == 3)
+		*g << font(18) << color(CColor::White()) << "Cross the roof to the drainpipe. Keep out of the searchlights - hide behind the chimneys!" << endl;
 	if (m_noise > 0)
 		*g << font(18) << color(CColor(255, 160, 60)) << (m_scraping ? "Scraping" : "Crawling") << "... the guards can hear you!" << endl;
+	if (m_timeInLight > 0 && !m_caught)
+		*g << font(18) << color(CColor(255, 90, 70)) << "You are in the light! Caught in " << (int)((CAUGHT_IN_LIGHT - m_timeInLight) * 10) / 10.f << " s" << endl;
 
 	// the "skip level" button (for testing: click it to go straight on to the next level)
 	if (IsGameMode() && GetLevel() < LEVEL_COUNT)
@@ -872,7 +1018,7 @@ void CMyGame::OnDraw(CGraphics* g)
 		*g << font(16) << color(CColor::White()) << center << xy(SkipButton().GetCenterX(), SkipButton().Bottom() + 8) << "Skip level  >" << left << flush;
 	}
 
-	if (m_pCatcher)
+	if (m_caught)
 		*g << font(48) << color(CColor::Red()) << vcenter << center << "CAUGHT!" << endl;
 	else if (IsGameOver())
 		*g << font(48) << color(CColor::DarkBlue()) << vcenter << center << "YOU ESCAPED FROM ALCATRAZ" << endl;
@@ -903,6 +1049,7 @@ void CMyGame::OnStartGame()
 {
 	// GFC calls OnStartLevel(1) right after this, which sets up the map, the player and the guards
 	m_pCatcher = NULL;
+	m_caught = false;
 }
 
 // called when a new level started - first call for nLevel = 1
@@ -941,6 +1088,9 @@ void CMyGame::OnStartLevel(Sint16 nLevel)
 		delete pGuard;
 	m_guards.clear();
 	m_pCatcher = NULL;
+	m_caught = false;
+	m_lights.clear();
+	m_timeInLight = 0;
 	// (the start points are chosen so that nobody hears the player during the first few seconds)
 	if (nLevel == 1)
 	{
@@ -954,6 +1104,16 @@ void CMyGame::OnStartLevel(Sint16 nLevel)
 		AddGuard({ TileCentre(15, 10), TileCentre(15, 1) });		// the second
 		AddGuard({ TileCentre(23, 1), TileCentre(23, 10) });		// the third
 		AddGuard({ TileCentre(23, 10), TileCentre(7, 10) });		// along the bottom corridor that joins them
+	}
+
+	// searchlights of this level, on the 'L' tiles of the map: start direction and sweeping speed (degrees per second)
+	if (nLevel == 3)
+	{
+		AddSearchlight(7, 2, 180, 40);
+		AddSearchlight(14, 7, 0, -36);
+		AddSearchlight(24, 7, 120, 38);
+		AddSearchlight(25, 2, 90, 44);
+		AddSearchlight(34, 7, 270, -40);
 	}
 }
 
