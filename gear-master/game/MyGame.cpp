@@ -2,6 +2,7 @@
 #include "MyGame.h"
 
 #pragma warning (disable: 4244)
+#pragma comment (lib, "SDL_mixer.lib")	// the sound library under GFC - called directly to pause and resume the sound effects
 
 #define SPEED_PLAYER	100		// walking
 #define SPEED_RUN		170		// running (Shift)
@@ -37,11 +38,14 @@
 #define CAUGHT_IN_LIGHT		2.f		// seconds in a beam (without a break) before the player is caught
 #define ROOF_OPEN			"rhLD="	// roof tiles the light passes over - the chimneys block it
 
+// Level 4: the escape scene
+#define SAIL_SPEED			50		// pixels per second the raft drifts out to sea
+
 /////////////////////////////////////////////////////
 // Levels
 //
 // Map legend - one character per 64 x 64 tile:
-//   #  wall               .  floor             |  cell bars          b  bed
+//   #  wall               .  floor             |  cell bars          b  bed      B  bed with a sleeping prisoner
 //   :  cell floor (looks like floor, but only prisoners are inside the cells - not part of the guards' graph)
 //   S  vent in the cell wall (the player scrapes it open in level 1)
 //   v  ventilation duct   o  vent grille above a guard corridor   s  safe, dark part of the duct
@@ -61,15 +65,16 @@ LEVEL levels[LEVEL_COUNT] =
 	// Rows of cells face corridors (never back to back), and the corridors form loops round the blocks.
 	// The player's cell is in the middle: its bars face the central corridor, so guards from every
 	// corridor pass close by - and come round the corners (A*) to look in through the bars.
+	// It is night: the other prisoners are asleep in their beds (B).
 	{ "Level 1 - The Cell Block",
 	  { "####################",
-		"#b:#b:#:b###b:#:b###",
+		"#B:#B:#:B###B:#:B###",
 		"#::#::#::#.#::#::###",
 		"#||#||#||#.#||#||###",
 		"#..................#",
 		"#.#||#||##.#######.#",
 		"#.#::#::##.#S#####.#",
-		"#.#b:#:b##.|:b#b:#.#",
+		"#.#B:#:B##.|:b#B:#.#",
 		"#.########.|::#::#.#",
 		"#..........####||#.#",
 		"#..................#",
@@ -107,8 +112,9 @@ LEVEL levels[LEVEL_COUNT] =
 		"=rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr=",
 		"=rcrrrrrrrrrrrrrccrrrrrrrrcrrrrrrrrccrr=",
 		"=rhrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr=",
-		"========================================" }, 2, 10 },
+		"========================================" }, 2, 10, false, true },
 
+	// Still night: down the yard, through the gap in the fence and across the beach to the raft (E)
 	{ "Level 4 - The Yard and the Shore",
 	  { "####################",
 		"f,,,,,,,,,,,,,,,,,,f",
@@ -121,7 +127,7 @@ LEVEL levels[LEVEL_COUNT] =
 		"~~~zzzzzzzzzzzzzz~~~",
 		"~~~~~zzzzzEzzzz~~~~~",
 		"~~~~~~~~~~~~~~~~~~~~",
-		"~~~~~~~~~~~~~~~~~~~~" }, 17, 1 },
+		"~~~~~~~~~~~~~~~~~~~~" }, 17, 1, false, true },
 };
 
 // The image drawn for each map symbol (the files are in the images folder)
@@ -129,7 +135,7 @@ struct TILE_IMAGE { char symbol; char* file; };
 TILE_IMAGE tileImages[] =
 {
 	{ '#', "tile_wall.png" },	{ '.', "tile_floor.png" },		{ ':', "tile_floor.png" },
-	{ '|', "tile_bars.png" },	{ 'b', "tile_bed.png" },
+	{ '|', "tile_bars.png" },	{ 'b', "tile_bed.png" },		{ 'B', "tile_bed_sleeper.png" },
 	{ 'S', "tile_scrapevent.png" },	{ 'v', "tile_vent.png" },	{ 'V', "tile_vent.png" },	{ 'o', "tile_grille.png" },		{ 's', "tile_safe.png" },
 	{ '_', "tile_corridor.png" },	{ 'H', "tile_ladder.png" },	{ 'r', "tile_roof.png" },		{ '=', "tile_parapet.png" },
 	{ 'c', "tile_chimney.png" },	{ 'L', "tile_searchlight.png" },	{ 'h', "tile_hatch.png" },	{ 'D', "tile_drainpipe.png" },
@@ -172,11 +178,14 @@ void LoadCharacter(CSprite* pSprite, char* file)
 
 CMyGame::CMyGame(void) :
 	m_player(0, 0, "char_prisoner.png", 0),
-	m_corridorFloor(0, 0, "tile_corridor.png", 0)
+	m_corridorFloor(0, 0, "tile_corridor.png", 0),
+	m_raft(0, 0, "tile_raft.png", 0)
 {
+	m_sailing = false;
 	m_pCatcher = NULL;
 	m_caught = false;
 	m_timeInLight = 0;
+	m_pLoopSound = NULL;
 	m_pLevel = NULL;
 	m_mapWidth = m_mapHeight = 0;
 	m_scraping = false;
@@ -269,6 +278,31 @@ void CMyGame::SetCamera(CGraphics* g)
 CRectangle CMyGame::SkipButton()
 {
 	return CRectangle(GetWidth() - 138, GetHeight() - 36, 130, 28);
+}
+
+// in window coordinates: 180 x 44 pixels, in the middle of the window, under the "CAUGHT!" or "ESCAPED" message
+CRectangle CMyGame::ReplayButton()
+{
+	return CRectangle(GetWidth() / 2 - 90, GetHeight() / 2 - 150, 180, 44);
+}
+
+// GFC's CSound loads a sound file as SDL_mixer "music", which plays one sound at a time. So the game keeps
+// one looping sound - it starts it when the noise begins, pauses it when the player is quiet, and carries on
+// from there next time. (GFC's CSoundPlayer cannot stop or check music, so SDL_mixer is called directly for that.)
+void CMyGame::PlayLoop(CSound* pSound)
+{
+	if (pSound == NULL)
+	{
+		if (Mix_PlayingMusic() && !Mix_PausedMusic())
+			Mix_PauseMusic();						// quiet: pause the sound
+	}
+	else if (pSound != m_pLoopSound || !Mix_PlayingMusic())
+	{
+		m_soundPlayer.Play(pSound, -1);				// a new sound: start it, looping (-1) until stopped
+		m_pLoopSound = pSound;
+	}
+	else if (Mix_PausedMusic())
+		Mix_ResumeMusic();							// the same noise again: carry on where it stopped
 }
 
 
@@ -766,9 +800,29 @@ void CMyGame::UpdateSearchlight(SEARCHLIGHT& light, float dt)
 
 void CMyGame::OnUpdate()
 {
-	if (!IsGameMode()) return;
+	if (!IsGameMode())
+	{
+		PlayLoop(NULL);		// paused, caught or escaped: no more scraping or crawling sounds
+		return;
+	}
 
 	float dt = GetDeltaTime() / 1000.f;		// seconds since the last frame (about 1/60)
+
+	// The escape scene: the raft drifts out to sea, rocking on the waves, with the player standing on it and
+	// looking out to sea. When it is out of sight, the game is won.
+	if (m_sailing)
+	{
+		m_raft.SetPosition(m_raft.GetPosition() + CVector(0, -SAIL_SPEED * dt));
+		m_raft.SetRotation(6 * sin(GetTime() / 300.f));
+		m_player.SetNormalisedVelocity(CVector(0, -1));
+		m_player.SetSpeed(0);
+		UpdateAnimation(&m_player, "walk");
+		m_player.Update(GetTime());
+		m_player.SetPosition(m_raft.GetPosition() + CVector(0, 8));
+		if (m_raft.GetPosition().m_y < -TILE_SIZE)
+			GameOver();
+		return;
+	}
 
 	// Scraping (level 1): hold E while standing right below the vent - the tile above the player is the vent.
 	// It makes noise. Progress grows by dt / SCRAPE_TIME per frame, so it reaches 1 after SCRAPE_TIME seconds.
@@ -816,6 +870,9 @@ void CMyGame::OnUpdate()
 			m_noise = CRAWL_NOISE;						// crawling through the metal ducts makes noise; keeping still does not
 	}
 
+	// The sound of the noise the player makes - scraping (level 1) or crawling (level 2) - for as long as he makes it
+	PlayLoop(m_scraping ? &m_scrapeSound : m_noise > 0 ? &m_crawlSound : NULL);
+
 	// Level exits: the ladder (to the roof) and the drainpipe (to the yard) lead to the next level; the raft wins the game.
 	// (Level 1 is left through the scraped vent, above.)
 	char tile = TileUnder(m_player.GetPosition());
@@ -823,7 +880,12 @@ void CMyGame::OnUpdate()
 		NewLevel();
 	else if (tile == 'E')
 	{
-		GameOver();
+		// the escape scene begins: the raft - until now a tile of the map - is pushed out to sea, the player on board
+		m_sailing = true;
+		m_raft.SetPosition(TileCentreAt(m_player.GetPosition()));
+		for (CSprite* pTile : m_tiles)
+			if (TileUnder(pTile->GetPosition()) == 'E')
+				pTile->SetImageFromFile("tile_sand.png");		// it leaves only sand behind
 		return;
 	}
 
@@ -969,13 +1031,22 @@ void CMyGame::OnDraw(CGraphics* g)
 		for (CGuard* pGuard : m_guards)
 			pGuard->Draw(g);
 	}
-	if (!m_lights.empty())
-	{
-		// night on the roof: everything is dark blue, except where a searchlight shines
+	if (m_sailing)
+		m_raft.Draw(g);		// the escape scene: the raft sailing away
+	// night outside: everything is dark blue - except where a searchlight shines
+	if (m_pLevel && m_pLevel->night)
 		g->FillRect(CRectangle(0, 0, m_mapWidth * TILE_SIZE - 1, m_mapHeight * TILE_SIZE - 1), CColor(0, 0, 25, 170), 1);
-		for (SEARCHLIGHT& light : m_lights)
-			DrawSearchlight(g, light);
-	}
+	for (SEARCHLIGHT& light : m_lights)
+		DrawSearchlight(g, light);
+
+	// the sleeping prisoners: a "z" floats up from each of their beds, every one at his own pace
+	for (CSprite* pTile : m_tiles)
+		if (TileUnder(pTile->GetPosition()) == 'B')
+		{
+			CVector pos = pTile->GetPosition();
+			float rise = fmod(GetTime() / 1000.f + pos.m_x / 100, 2.f) * 12;
+			*g << font(16) << color(CColor(200, 220, 255)) << xy(pos.m_x + 12, pos.m_y + 8 + rise) << "z" << flush;
+		}
 	if (m_noise > 0)
 		g->DrawCircle(m_player.GetPosition(), m_noise, CColor(230, 120, 40));		// how far the noise can be heard
 	m_player.Draw(g);
@@ -1005,6 +1076,8 @@ void CMyGame::OnDraw(CGraphics* g)
 		*g << font(18) << color(CColor::White()) << "Find the way out in the dark. A guard who hears you checks the nearest grille - keep off it and the tiles next to it!" << endl;
 	if (GetLevel() == 3)
 		*g << font(18) << color(CColor::White()) << "Cross the roof to the drainpipe. Keep out of the searchlights - hide behind the chimneys!" << endl;
+	if (GetLevel() == 4 && !m_sailing && !IsGameOver())
+		*g << font(18) << color(CColor::White()) << "Through the gap in the fence and down to the raft on the beach!" << endl;
 	if (m_noise > 0)
 		*g << font(18) << color(CColor(255, 160, 60)) << (m_scraping ? "Scraping" : "Crawling") << "... the guards can hear you!" << endl;
 	if (m_timeInLight > 0 && !m_caught)
@@ -1018,10 +1091,18 @@ void CMyGame::OnDraw(CGraphics* g)
 		*g << font(16) << color(CColor::White()) << center << xy(SkipButton().GetCenterX(), SkipButton().Bottom() + 8) << "Skip level  >" << left << flush;
 	}
 
+	// the end of the game: caught, or escaped - and a button to play again
 	if (m_caught)
 		*g << font(48) << color(CColor::Red()) << vcenter << center << "CAUGHT!" << endl;
 	else if (IsGameOver())
-		*g << font(48) << color(CColor::DarkBlue()) << vcenter << center << "YOU ESCAPED FROM ALCATRAZ" << endl;
+		*g << font(48) << color(CColor(255, 230, 150)) << vcenter << center << "YOU ESCAPED FROM ALCATRAZ" << endl
+		   << font(20) << color(CColor::White()) << "Like Frank Morris and the Anglin brothers in June 1962 - never to be seen again..." << endl;
+	if (IsGameOver())
+	{
+		g->FillRect(ReplayButton(), CColor(50, 55, 65, 230), 8);
+		g->DrawRect(ReplayButton(), CColor::White(), 8);
+		*g << font(22) << color(CColor::White()) << center << xy(ReplayButton().GetCenterX(), ReplayButton().Bottom() + 12) << "Play again" << left << flush;
+	}
 }
 
 /////////////////////////////////////////////////////
@@ -1032,6 +1113,11 @@ void CMyGame::OnInitialize()
 {
 	// Prepare the Player for the first use (the map tiles are created in OnStartLevel)
 	LoadCharacter(&m_player, "char_prisoner.png");
+
+	// Sound effects (GFC finds them in the sounds folder). They are OGG files converted from the original MP3s:
+	// GFC's SDL_mixer plays MP3 with smpeg.dll, which needs a library (libstdc++-6.dll) that GFC does not include.
+	m_scrapeSound.Load("metal_scrap_sound_effect.ogg");
+	m_crawlSound.Load("vent_crawl_sound.ogg");
 
 	// The guards are created level by level, with their patrol routes, in OnStartLevel
 }
@@ -1091,6 +1177,9 @@ void CMyGame::OnStartLevel(Sint16 nLevel)
 	m_caught = false;
 	m_lights.clear();
 	m_timeInLight = 0;
+	m_sailing = false;
+	Mix_HaltMusic();		// no sound left over from the last level
+	m_pLoopSound = NULL;
 	// (the start points are chosen so that nobody hears the player during the first few seconds)
 	if (nLevel == 1)
 	{
@@ -1159,6 +1248,10 @@ void CMyGame::OnLButtonDown(Uint16 x, Uint16 y)
 	// the "skip level" button (for testing)
 	if (IsGameMode() && GetLevel() < LEVEL_COUNT && SkipButton().Contains(x, y))
 		NewLevel();
+
+	// the "play again" button at the end of the game (F2 does the same)
+	if (IsGameOver() && ReplayButton().Contains(x, y))
+		NewGame();
 }
 
 void CMyGame::OnLButtonUp(Uint16 x,Uint16 y)

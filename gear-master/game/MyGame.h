@@ -12,6 +12,7 @@ struct LEVEL
 	char* map[MAP_MAX_H];		// one character per 64 x 64 tile (see the legend in MyGame.cpp); unused rows stay NULL
 	int startX, startY;			// player start tile: column, and row counted from the top
 	bool dark;					// a dark level: the player sees only what is near him or in a guard's flashlight
+	bool night;					// night outside: the whole level is drawn darker
 };
 
 // Navigation graph, as in the pathfinding lectures: one node in the centre of every floor tile
@@ -75,6 +76,14 @@ class CMyGame : public CGame
 	vector<SEARCHLIGHT> m_lights;	// Searchlights of the current level
 	float m_timeInLight;			// seconds the player has been in a searchlight's beam without a break
 
+	CSoundPlayer m_soundPlayer;		// Sound effects (OGG files in the sounds folder)
+	CSound m_scrapeSound;			// scraping the vent open (level 1)
+	CSound m_crawlSound;			// crawling through the ducts (level 2)
+	CSound* m_pLoopSound;			// the looping sound now playing or paused (NULL if none)
+
+	CSprite m_raft;					// the escape scene (level 4): the raft that sails away with the player
+	bool m_sailing;					// the player is on the raft, sailing out to sea
+
 	CSpriteList m_tiles;			// Tiles of the current level (one sprite per tile, for drawing)
 	CSprite m_corridorFloor;		// the corridor floor, drawn under the ducts in dark levels
 	LEVEL* m_pLevel;				// The current level
@@ -90,6 +99,8 @@ class CMyGame : public CGame
 	CVector TileCentreAt(CVector pos);		// centre of the tile containing the point pos
 	void SetCamera(CGraphics* g);	// scrolls the view to follow the player (or centres a map smaller than the window)
 	CRectangle SkipButton();		// the "skip level" button in the top right corner of the window (for testing)
+	CRectangle ReplayButton();		// the "play again" button under the message at the end of the game
+	void PlayLoop(CSound* pSound);	// keeps the sound looping while the player makes that noise (NULL: pause it)
 	void DrawDarkLevel(CGraphics* g);		// dark levels: the corridors with the guards and their light below, the ducts on top
 	void DrawFlashlight(CGraphics* g, CGuard* pGuard);	// the guard's flashlight: a cone of light
 
